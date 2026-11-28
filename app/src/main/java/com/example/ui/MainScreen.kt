@@ -50,16 +50,25 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material.icons.automirrored.filled.Assignment
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Gavel
+import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.Lightbulb
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.PauseCircle
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.PrecisionManufacturing
 import androidx.compose.material.icons.filled.ReportProblem
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.SupportAgent
 import androidx.compose.material.icons.filled.SystemUpdate
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Badge
@@ -69,6 +78,8 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -81,13 +92,20 @@ import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import com.example.model.TeamNotification
+import com.example.notifications.NotificationCategoryKey
+import com.example.notifications.NotificationCategorySettings
+import com.example.notifications.NotificationPreferences
 import com.example.notifications.TeamNotificationDispatcher
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -109,6 +127,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.BlackseaRepository
+import com.example.data.WorkspaceRepository
 import com.example.model.PLATFORM_FOUNDER_EMAIL
 import com.example.model.PLATFORM_MAIN_TEAM_ID
 import com.example.model.TeamInfo
@@ -127,6 +146,7 @@ import com.example.ui.screens.IdeasScreen
 import com.example.ui.screens.ProfileScreen
 import com.example.ui.screens.RoomsScreen
 import com.example.ui.screens.TeamHubScreen
+import com.example.ui.screens.WorkspaceHubScreen
 import com.example.ui.theme.blackseaColors
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.runtime.key
@@ -140,6 +160,7 @@ enum class NavItem(val route: String, val title: String) {
     ROOMS("rooms", "Odalar"),
     IDEAS("ideas", "Fikirler"),
     FILES("files", "Dosyalar"),
+    WORKSPACE("workspace", "Atölye"),
     ADMIN("admin", "Yönetici"),
     PROFILE("profile", "Profil")
 }
@@ -245,10 +266,12 @@ fun MainScreen(
         map
     }
 
+    val workspaceRepo = remember(repository) { WorkspaceRepository(repository) }
     var activeTeamId by rememberSaveable(currentUserId) { mutableStateOf<String?>(null) }
     var currentTab by remember { mutableStateOf(NavItem.HOME) }
     var selectedRoomIdForNavigation by remember { mutableStateOf("general") }
     var adminInitialSection by remember { mutableStateOf("members") }
+    var workspaceInitialSection by remember { mutableStateOf("tasks") }
     var requestedPlatformConsoleTab by remember { mutableStateOf<String?>(null) }
     var requestedOpenAccountSheet by remember { mutableStateOf(false) }
 
@@ -344,6 +367,18 @@ fun MainScreen(
             }
             "file" -> currentTab = NavItem.FILES
             "idea", "comment" -> currentTab = NavItem.IDEAS
+            "task", "task_assigned", "task_updated", "task_overdue" -> {
+                workspaceInitialSection = "tasks"
+                currentTab = NavItem.WORKSPACE
+            }
+            "calendar_event", "competition_reminder" -> {
+                workspaceInitialSection = "calendar"
+                currentTab = NavItem.WORKSPACE
+            }
+            "low_stock" -> {
+                workspaceInitialSection = "inventory"
+                currentTab = NavItem.WORKSPACE
+            }
             "member_pending" -> {
                 if (isManagerInTarget) {
                     adminInitialSection = "approvals"
@@ -475,6 +510,7 @@ fun MainScreen(
                 activeTeamId = selectedTeamId
                 currentTab = NavItem.HOME
                 selectedRoomIdForNavigation = "general"
+                workspaceInitialSection = "tasks"
                 scope.launch {
                     repository.setActiveTeamId(currentUserId, selectedTeamId)
                     val targetTeam = knownTeamsById[selectedTeamId]
@@ -555,6 +591,26 @@ fun MainScreen(
             currentTab = NavItem.HOME
         }
         return
+    }
+
+    LaunchedEffect(activeTeamIdNonNull, currentUserId, activeTeam.isWorkspaceBlocked()) {
+        if (activeTeam.isWorkspaceBlocked() || currentUserProfile == null) return@LaunchedEffect
+        delay(1500L)
+        try {
+            val tasks = repository.observeTeamTasks(activeTeamIdNonNull).first()
+            val competitions = workspaceRepo.observeCompetitions(activeTeamIdNonNull).first()
+            workspaceRepo.checkAndTriggerTeamReminders(
+                context = context,
+                teamId = activeTeamIdNonNull,
+                teamName = activeTeam.name,
+                currentUserId = currentUserId,
+                tasks = tasks,
+                competitions = competitions
+            )
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Exception) {
+        }
     }
 
     val teamAccent = parseTeamColor(activeTeam.accentColorHex, ext.accentBlue)
@@ -650,6 +706,15 @@ fun MainScreen(
                             modifier = Modifier.testTag("nav_rail_files")
                         )
 
+                        NavigationRailItem(
+                            selected = currentTab == NavItem.WORKSPACE,
+                            onClick = { currentTab = NavItem.WORKSPACE },
+                            icon = { Icon(Icons.Default.PrecisionManufacturing, contentDescription = "Atölye") },
+                            label = { Text("Atölye", fontSize = 11.sp) },
+                            colors = railColors,
+                            modifier = Modifier.testTag("nav_rail_workspace")
+                        )
+
                         if (isAdmin) {
                             val leaderLabel = if (isPlatformAdmin) "Yönetici" else "Yetkili"
                             NavigationRailItem(
@@ -694,12 +759,15 @@ fun MainScreen(
                         ScreenContent(
                             currentTab = currentTab,
                             repository = repository,
+                            workspaceRepo = workspaceRepo,
                             activeTeam = activeTeam,
                             activeMembership = activeMembership,
                             currentUserProfile = effectiveProfile,
+                            isAdmin = isAdmin,
                             isPlatformAdmin = isPlatformAdmin,
                             updateManager = updateManager,
                             adminInitialSection = adminInitialSection,
+                            workspaceInitialSection = workspaceInitialSection,
                             onShowUpdateDialog = onShowUpdateDialog,
                             selectedRoomIdForNavigation = selectedRoomIdForNavigation,
                             onNavigateToRoom = { roomId ->
@@ -708,6 +776,10 @@ fun MainScreen(
                             },
                             onNavigateToIdeas = { currentTab = NavItem.IDEAS },
                             onNavigateToFiles = { currentTab = NavItem.FILES },
+                            onNavigateToWorkspace = { section ->
+                                workspaceInitialSection = section
+                                currentTab = NavItem.WORKSPACE
+                            },
                             onNavigateToAdmin = {
                                 adminInitialSection = "members"
                                 currentTab = NavItem.ADMIN
@@ -787,9 +859,23 @@ fun MainScreen(
                             actions = {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp),
                                     modifier = Modifier.padding(end = 6.dp)
                                 ) {
+                                    IconButton(
+                                        onClick = {
+                                            workspaceInitialSection = "ai"
+                                            currentTab = NavItem.WORKSPACE
+                                        },
+                                        modifier = Modifier.testTag("top_bar_workspace_ai_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.AutoAwesome,
+                                            contentDescription = "Atölye ve AI Asistan",
+                                            tint = if (currentTab == NavItem.WORKSPACE) ext.accentBlue else ext.textMuted
+                                        )
+                                    }
+
                                     IconButton(
                                         onClick = { showNotificationsDialog = true },
                                         modifier = Modifier.testTag("top_bar_notifications_button")
@@ -927,12 +1013,15 @@ fun MainScreen(
                         ScreenContent(
                             currentTab = currentTab,
                             repository = repository,
+                            workspaceRepo = workspaceRepo,
                             activeTeam = activeTeam,
                             activeMembership = activeMembership,
                             currentUserProfile = effectiveProfile,
+                            isAdmin = isAdmin,
                             isPlatformAdmin = isPlatformAdmin,
                             updateManager = updateManager,
                             adminInitialSection = adminInitialSection,
+                            workspaceInitialSection = workspaceInitialSection,
                             onShowUpdateDialog = onShowUpdateDialog,
                             selectedRoomIdForNavigation = selectedRoomIdForNavigation,
                             onNavigateToRoom = { roomId ->
@@ -941,6 +1030,10 @@ fun MainScreen(
                             },
                             onNavigateToIdeas = { currentTab = NavItem.IDEAS },
                             onNavigateToFiles = { currentTab = NavItem.FILES },
+                            onNavigateToWorkspace = { section ->
+                                workspaceInitialSection = section
+                                currentTab = NavItem.WORKSPACE
+                            },
                             onNavigateToAdmin = {
                                 adminInitialSection = "members"
                                 currentTab = NavItem.ADMIN
@@ -1013,17 +1106,21 @@ fun MainScreen(
 private fun ScreenContent(
     currentTab: NavItem,
     repository: BlackseaRepository,
+    workspaceRepo: WorkspaceRepository,
     activeTeam: TeamInfo,
     activeMembership: TeamMembership?,
     currentUserProfile: UserProfile?,
+    isAdmin: Boolean,
     isPlatformAdmin: Boolean,
     updateManager: com.example.update.AppUpdateManager? = null,
     adminInitialSection: String = "members",
+    workspaceInitialSection: String = "tasks",
     onShowUpdateDialog: (com.example.update.AppReleaseInfo) -> Unit = {},
     selectedRoomIdForNavigation: String,
     onNavigateToRoom: (String) -> Unit,
     onNavigateToIdeas: () -> Unit,
     onNavigateToFiles: () -> Unit,
+    onNavigateToWorkspace: (String) -> Unit = {},
     onNavigateToAdmin: () -> Unit = {},
     onSwitchTeam: () -> Unit = {},
     onTeamDeleted: () -> Unit = onSwitchTeam,
@@ -1042,10 +1139,12 @@ private fun ScreenContent(
                 repository = repository,
                 currentUserProfile = currentUserProfile,
                 activeTeam = activeTeam,
+                workspaceRepo = workspaceRepo,
                 onNavigateToRoom = onNavigateToRoom,
                 onNavigateToIdeas = onNavigateToIdeas,
                 onNavigateToFiles = onNavigateToFiles,
                 onNavigateToAdmin = onNavigateToAdmin,
+                onNavigateToWorkspace = onNavigateToWorkspace,
                 onSwitchTeam = onSwitchTeam
             )
             NavItem.ROOMS -> RoomsScreen(
@@ -1063,6 +1162,14 @@ private fun ScreenContent(
                 repository = repository,
                 currentUserProfile = currentUserProfile,
                 activeTeam = activeTeam
+            )
+            NavItem.WORKSPACE -> WorkspaceHubScreen(
+                workspaceRepo = workspaceRepo,
+                repository = repository,
+                activeTeam = activeTeam,
+                currentUserProfile = currentUserProfile,
+                isManager = isAdmin,
+                initialSectionKey = workspaceInitialSection
             )
             NavItem.ADMIN -> AdminScreen(
                 repository = repository,
@@ -1108,6 +1215,21 @@ fun TeamNotificationsDialog(
     val areSystemNotificationsEnabled = remember {
         NotificationManagerCompat.from(context).areNotificationsEnabled()
     }
+    var selectedCategory by remember { mutableStateOf(NotificationCategoryKey.ALL) }
+    var showPrefsDialog by remember { mutableStateOf(false) }
+    var categorySettings by remember(currentUserId) {
+        mutableStateOf(NotificationPreferences.getSettings(context, currentUserId))
+    }
+
+    val filteredNotifications = remember(notifications, selectedCategory) {
+        if (selectedCategory == NotificationCategoryKey.ALL) {
+            notifications
+        } else {
+            notifications.filter { NotificationCategoryKey.categoryForType(it.type) == selectedCategory }
+        }
+    }
+    val showUpdateItem = availableUpdate != null &&
+        (selectedCategory == NotificationCategoryKey.ALL || selectedCategory == NotificationCategoryKey.UPDATES)
 
     val unreadCount = remember(notifications, locallyReadIds, availableUpdate, isUpdateRead) {
         notifications.count { notif ->
@@ -1123,7 +1245,7 @@ fun TeamNotificationsDialog(
             modifier = Modifier
                 .fillMaxWidth(0.92f)
                 .widthIn(max = 520.dp)
-                .height(540.dp),
+                .height(580.dp),
             shape = RoundedCornerShape(20.dp),
             color = MaterialTheme.colorScheme.surface,
             border = BorderStroke(1.dp, ext.cardBorder),
@@ -1175,27 +1297,83 @@ fun TeamNotificationsDialog(
                         }
                     }
 
-                    if (unreadCount > 0) {
-                        Button(
-                            onClick = onMarkAllAsRead,
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = ext.accentBlueContainer,
-                                contentColor = ext.accentBlue
-                            ),
-                            shape = RoundedCornerShape(8.dp),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                            modifier = Modifier.height(34.dp)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        IconButton(
+                            onClick = { showPrefsDialog = true },
+                            modifier = Modifier
+                                .size(36.dp)
+                                .testTag("notification_settings_button")
                         ) {
-                            Icon(imageVector = Icons.Default.DoneAll, contentDescription = null, modifier = Modifier.size(14.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Tümünü Oku", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            Icon(
+                                imageVector = Icons.Default.Tune,
+                                contentDescription = "Bildirim Tercihleri",
+                                tint = ext.accentBlue,
+                                modifier = Modifier.size(18.dp)
+                            )
                         }
+                        if (unreadCount > 0) {
+                            Button(
+                                onClick = onMarkAllAsRead,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = ext.accentBlueContainer,
+                                    contentColor = ext.accentBlue
+                                ),
+                                shape = RoundedCornerShape(8.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                modifier = Modifier.height(34.dp)
+                            ) {
+                                Icon(imageVector = Icons.Default.DoneAll, contentDescription = null, modifier = Modifier.size(14.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Tümünü Oku", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+
+                // Category Filter Chips
+                Spacer(modifier = Modifier.height(10.dp))
+                val categoryOptions = listOf(
+                    NotificationCategoryKey.ALL,
+                    NotificationCategoryKey.TASKS,
+                    NotificationCategoryKey.CALENDAR,
+                    NotificationCategoryKey.INVENTORY,
+                    NotificationCategoryKey.CHAT,
+                    NotificationCategoryKey.ANNOUNCEMENTS,
+                    NotificationCategoryKey.UPDATES
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    categoryOptions.forEach { catKey ->
+                        val selected = selectedCategory == catKey
+                        FilterChip(
+                            selected = selected,
+                            onClick = { selectedCategory = catKey },
+                            label = {
+                                Text(
+                                    text = NotificationCategoryKey.displayName(catKey),
+                                    fontSize = 11.sp,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
+                                )
+                            },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = ext.accentBlueSolid,
+                                selectedLabelColor = Color.White
+                            ),
+                            modifier = Modifier.testTag("notif_filter_$catKey")
+                        )
                     }
                 }
 
                 // System Notification Warning Banner (If system blocked)
                 if (!areSystemNotificationsEnabled) {
-                    Spacer(modifier = Modifier.height(12.dp))
+                    Spacer(modifier = Modifier.height(10.dp))
                     Surface(
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(12.dp),
@@ -1250,7 +1428,7 @@ fun TeamNotificationsDialog(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(14.dp))
+                Spacer(modifier = Modifier.height(10.dp))
 
                 // Scrollable List area locked with weight(1f) to prevent any jittering
                 Box(
@@ -1258,7 +1436,7 @@ fun TeamNotificationsDialog(
                         .weight(1f)
                         .fillMaxWidth()
                 ) {
-                    if (notifications.isEmpty() && availableUpdate == null) {
+                    if (filteredNotifications.isEmpty() && !showUpdateItem) {
                         Box(
                             modifier = Modifier.fillMaxSize(),
                             contentAlignment = Alignment.Center
@@ -1272,7 +1450,7 @@ fun TeamNotificationsDialog(
                                 )
                                 Spacer(modifier = Modifier.height(8.dp))
                                 Text(
-                                    text = "Henüz yeni bir bildirim yok.",
+                                    text = if (selectedCategory == NotificationCategoryKey.ALL) "Henüz yeni bir bildirim yok." else "Bu kategoride bildirim yok.",
                                     fontSize = 13.sp,
                                     color = ext.textSecondary
                                 )
@@ -1284,7 +1462,7 @@ fun TeamNotificationsDialog(
                             contentPadding = PaddingValues(bottom = 12.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            if (availableUpdate != null) {
+                            if (showUpdateItem && availableUpdate != null) {
                                 item(key = "app_update_${availableUpdate.tagName}") {
                                     Card(
                                         modifier = Modifier
@@ -1360,13 +1538,19 @@ fun TeamNotificationsDialog(
                                 }
                             }
                             itemsIndexed(
-                                items = notifications,
+                                items = filteredNotifications,
                                 key = { index, notif -> "${notif.id.ifBlank { "notif" }}_$index" }
                             ) { _, notif ->
                                 val isRead = notif.isReadBy(currentUserId) || locallyReadIds.contains(notif.id)
                                 val (notifIcon, notifTint) = when (notif.type.lowercase()) {
                                     "broadcast", "announcement", "team_resumed" -> Pair(Icons.Default.Campaign, ext.amberText)
                                     "update" -> Pair(Icons.Default.SystemUpdate, ext.emeraldText)
+                                    "task", "task_assigned", "task_updated", "task_overdue" -> Pair(
+                                        Icons.AutoMirrored.Filled.Assignment,
+                                        if (notif.type.equals("task_overdue", true)) ext.dangerText else ext.accentBlue
+                                    )
+                                    "calendar_event", "competition_reminder" -> Pair(Icons.Default.CalendarMonth, ext.amberText)
+                                    "low_stock" -> Pair(Icons.Default.Inventory2, ext.dangerText)
                                     "idea", "comment" -> Pair(Icons.Default.Lightbulb, ext.amberText)
                                     "file" -> Pair(Icons.Default.Folder, if (ext.isDark) Color(0xFFA78BFA) else Color(0xFF6D28D9))
                                     "new_member", "member_pending", "member_approved" -> Pair(Icons.Default.GroupAdd, ext.emeraldText)
@@ -1481,5 +1665,66 @@ fun TeamNotificationsDialog(
                 }
             }
         }
+    }
+
+    if (showPrefsDialog) {
+        AlertDialog(
+            onDismissRequest = { showPrefsDialog = false },
+            title = { Text("Bildirim Tercihleri", fontWeight = FontWeight.Bold, fontSize = 17.sp) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Hangi kategorilerden cihaz bildirimi almak istediğinizi seçebilirsiniz:",
+                        fontSize = 12.sp,
+                        color = ext.textSecondary
+                    )
+                    NotificationPrefRow("Görev & Hatırlatmalar", categorySettings.tasksEnabled) { checked ->
+                        categorySettings = categorySettings.copy(tasksEnabled = checked)
+                        NotificationPreferences.saveSettings(context, currentUserId, categorySettings)
+                    }
+                    NotificationPrefRow("Takvim & Yarışma", categorySettings.calendarEnabled) { checked ->
+                        categorySettings = categorySettings.copy(calendarEnabled = checked)
+                        NotificationPreferences.saveSettings(context, currentUserId, categorySettings)
+                    }
+                    NotificationPrefRow("Envanter & Kritik Stok", categorySettings.inventoryEnabled) { checked ->
+                        categorySettings = categorySettings.copy(inventoryEnabled = checked)
+                        NotificationPreferences.saveSettings(context, currentUserId, categorySettings)
+                    }
+                    NotificationPrefRow("Sohbet & Dosya", categorySettings.chatEnabled) { checked ->
+                        categorySettings = categorySettings.copy(chatEnabled = checked)
+                        NotificationPreferences.saveSettings(context, currentUserId, categorySettings)
+                    }
+                    NotificationPrefRow("Duyurular", categorySettings.announcementsEnabled) { checked ->
+                        categorySettings = categorySettings.copy(announcementsEnabled = checked)
+                        NotificationPreferences.saveSettings(context, currentUserId, categorySettings)
+                    }
+                    NotificationPrefRow("Uygulama Güncellemeleri", categorySettings.updatesEnabled) { checked ->
+                        categorySettings = categorySettings.copy(updatesEnabled = checked)
+                        NotificationPreferences.saveSettings(context, currentUserId, categorySettings)
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = { showPrefsDialog = false }) {
+                    Text("Tamam")
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun NotificationPrefRow(
+    label: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(text = label, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurface)
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
     }
 }

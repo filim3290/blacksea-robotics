@@ -1385,7 +1385,7 @@ fun EditMemberRolesDialog(
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    quickRoles.filter { !currentRoles.contains(it) }.take(8).forEach { role ->
+                    quickRoles.filter { !currentRoles.contains(it) }.take(16).forEach { role ->
                         FilterChip(
                             selected = false,
                             onClick = { currentRoles = currentRoles + role },

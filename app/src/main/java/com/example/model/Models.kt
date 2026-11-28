@@ -35,16 +35,28 @@ enum class UserRole(val displayName: String) {
 
 object PredefinedRoles {
     val ASSIGNABLE_MANAGEMENT_ROLES = listOf(
+        "Okul Yöneticisi",
         "Yetkili Öğretmen",
         "Takım Kaptanı",
-        "Takım Yardımcısı"
+        "Takım Yardımcısı",
+        "Bölüm Sorumlusu"
     )
 
     val MANAGEMENT_ROLES = listOf(
+        "Okul Yöneticisi",
         "Yetkili Öğretmen",
         "Takım Kaptanı",
         "Takım Yardımcısı",
         "Yönetici"
+    )
+
+    val DEPARTMENT_LEAD_ROLES = listOf(
+        "Bölüm Sorumlusu",
+        "Yazılım Sorumlusu",
+        "Mekanik Sorumlusu",
+        "PR Sorumlusu",
+        "Elektronik Sorumlusu",
+        "Proje Sorumlusu"
     )
 
     val TEAM_ROLES = listOf(
@@ -58,7 +70,11 @@ object PredefinedRoles {
         "Elektronik Sorumlusu",
         "Tasarım Sorumlusu",
         "Sosyal Medya Sorumlusu",
-        "Proje Sorumlusu"
+        "Proje Sorumlusu",
+        "Yazılım Sorumlusu",
+        "Mekanik Sorumlusu",
+        "PR Sorumlusu",
+        "Bölüm Sorumlusu"
     )
 
     fun getDefaultTeamRole(teamName: String): String {
@@ -303,6 +319,7 @@ data class TeamMembership(
         val trLocale = java.util.Locale.forLanguageTag("tr-TR")
         val normalizedManagementRoles = setOf(
             "yönetici", "yonetici",
+            "okul yöneticisi", "okul yoneticisi",
             "takım kaptanı", "takim kaptani",
             "yetkili öğretmen", "yetkili ogretmen"
         )
@@ -315,19 +332,45 @@ data class TeamMembership(
 object TeamTaskStatus {
     const val TODO = "todo"
     const val IN_PROGRESS = "in_progress"
+    const val IN_REVIEW = "in_review"
     const val DONE = "done"
+    const val CANCELLED = "cancelled"
 
-    val ALL = listOf(TODO, IN_PROGRESS, DONE)
+    val ALL = listOf(TODO, IN_PROGRESS, IN_REVIEW, DONE, CANCELLED)
 
     fun normalize(raw: String?): String {
         val clean = raw?.trim()?.lowercase()
         return if (clean in ALL) clean!! else TODO
     }
 
+    fun isTerminal(raw: String?): Boolean {
+        val norm = normalize(raw)
+        return norm == DONE || norm == CANCELLED
+    }
+
     fun displayName(raw: String?): String = when (normalize(raw)) {
         IN_PROGRESS -> "Devam Ediyor"
+        IN_REVIEW -> "İncelemede"
         DONE -> "Tamamlandı"
+        CANCELLED -> "İptal Edildi"
         else -> "Yapılacak"
+    }
+}
+
+object TeamTaskPriority {
+    const val LOW = "Düşük"
+    const val NORMAL = "Normal"
+    const val HIGH = "Yüksek"
+    const val URGENT = "Acil"
+
+    val ALL = listOf(LOW, NORMAL, HIGH, URGENT)
+
+    fun normalize(raw: String?): String = when (raw?.trim()) {
+        LOW -> LOW
+        HIGH -> HIGH
+        URGENT -> URGENT
+        "Orta", NORMAL -> NORMAL
+        else -> NORMAL
     }
 }
 
@@ -341,14 +384,39 @@ data class TeamTask(
     val subTeam: String = TeamType.GENERAL.displayName,
     val assignedToId: String = "",
     val assignedToName: String = "",
+    val assigneeIds: List<String> = emptyList(),
+    val assigneeNames: List<String> = emptyList(),
+    val projectId: String = "",
+    val projectName: String = "",
     val createdById: String = "",
     val createdByName: String = "",
-    val priority: String = "Orta", // "Düşük", "Orta", "Yüksek"
+    val priority: String = TeamTaskPriority.NORMAL, // "Düşük", "Normal", "Yüksek", "Acil" (legacy "Orta")
     val status: String = TeamTaskStatus.TODO,
+    val startDateMs: Long = 0L,
+    val dueDateMs: Long = 0L,
     val dueDateText: String = "",
+    val attachmentUrl: String = "",
+    val attachmentName: String = "",
+    val attachmentType: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
-)
+) {
+    fun effectiveAssigneeIds(): List<String> {
+        val merged = (assigneeIds + listOfNotNull(assignedToId.takeIf { it.isNotBlank() })).distinct()
+        return merged.filter { it.isNotBlank() }
+    }
+
+    fun effectiveAssigneeNames(): List<String> {
+        val merged = (assigneeNames + listOfNotNull(assignedToName.takeIf { it.isNotBlank() })).distinct()
+        return merged.filter { it.isNotBlank() }
+    }
+
+    fun isOverdue(nowMs: Long = System.currentTimeMillis()): Boolean {
+        if (dueDateMs <= 0L) return false
+        if (TeamTaskStatus.isTerminal(status)) return false
+        return nowMs > dueDateMs
+    }
+}
 
 object IdeaStatus {
     const val NEW = "Yeni"
@@ -548,6 +616,7 @@ data class ChatMessage(
     val replyToId: String = "",
     val replyToSender: String = "",
     val replyToText: String = "",
+    val reactions: Map<String, List<String>> = emptyMap(),
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
@@ -635,6 +704,10 @@ data class SharedProjectFile(
     val storagePath: String = "",
     val thumbnailUrl: String = "",
     val mediaDurationMs: Long = 0L,
+    val scopeType: String = "general", // "general", "subteam", "project"
+    val projectId: String = "",
+    val projectName: String = "",
+    val subTeam: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null
 ) {
     fun getFormattedSize(): String {

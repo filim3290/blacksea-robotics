@@ -176,6 +176,7 @@ fun TeamHubScreen(
     val resolvedUpdateManager = updateManager ?: remember { AppUpdateManager(context) }
 
     var searchQuery by rememberSaveable { mutableStateOf("") }
+    var selectedSchoolFilter by rememberSaveable { mutableStateOf("Tümü") }
     var showNotificationsDialog by remember { mutableStateOf(false) }
     var showCreateTeamOverlay by rememberSaveable { mutableStateOf(false) }
     var showCreateTeamSuccessDialog by rememberSaveable { mutableStateOf(false) }
@@ -312,15 +313,29 @@ fun TeamHubScreen(
         (myActiveTeams.map { it.first.id } + mySuspendedTeams.map { it.first.id }).toSet()
     }
 
-    val otherApprovedTeams = remember(approvedTeams, excludedFromDirectoryIds, searchQuery) {
+    val allDiscoverableTeamsBase = remember(approvedTeams, excludedFromDirectoryIds) {
         val allApproved = if (approvedTeams.any { it.id == PLATFORM_MAIN_TEAM_ID || it.isMainTeam }) {
             approvedTeams
         } else {
             listOf(TeamInfo.mainBlackseaTeam()) + approvedTeams
         }
+        allApproved.filter { !excludedFromDirectoryIds.contains(it.id) }
+    }
+
+    val availableSchools = remember(allDiscoverableTeamsBase) {
+        allDiscoverableTeamsBase
+            .map { it.schoolName.trim() }
+            .filter { it.isNotBlank() }
+            .distinct()
+            .sorted()
+    }
+
+    val otherApprovedTeams = remember(allDiscoverableTeamsBase, searchQuery, selectedSchoolFilter) {
         val query = searchQuery.trim().lowercase()
-        allApproved
-            .filter { !excludedFromDirectoryIds.contains(it.id) }
+        allDiscoverableTeamsBase
+            .filter { team ->
+                selectedSchoolFilter == "Tümü" || team.schoolName.trim().equals(selectedSchoolFilter, ignoreCase = true)
+            }
             .filter { team ->
                 if (query.isBlank()) true
                 else {
@@ -332,6 +347,7 @@ fun TeamHubScreen(
                         team.description.lowercase().contains(query)
                 }
             }
+            .sortedWith(compareBy<TeamInfo> { it.schoolName.lowercase() }.thenBy { it.name.lowercase() })
     }
 
     BackHandler(enabled = showCreateTeamOverlay || showPlatformConsoleDialog) {
@@ -825,6 +841,32 @@ fun TeamHubScreen(
                                 .fillMaxWidth()
                                 .testTag("team_hub_search_input")
                         )
+
+                        if (availableSchools.isNotEmpty()) {
+                            androidx.compose.foundation.lazy.LazyRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                item {
+                                    FilterChip(
+                                        selected = selectedSchoolFilter == "Tümü",
+                                        onClick = { selectedSchoolFilter = "Tümü" },
+                                        label = { Text("Tüm Okullar", fontSize = 11.sp) }
+                                    )
+                                }
+                                items(availableSchools) { school ->
+                                    FilterChip(
+                                        selected = selectedSchoolFilter == school,
+                                        onClick = {
+                                            selectedSchoolFilter = if (selectedSchoolFilter == school) "Tümü" else school
+                                        },
+                                        leadingIcon = {
+                                            Icon(Icons.Default.School, contentDescription = null, modifier = Modifier.size(14.dp))
+                                        },
+                                        label = { Text(school, fontSize = 11.sp) }
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
 

@@ -31,6 +31,7 @@ import com.example.model.TeamMembership
 import com.example.model.TeamNotification
 import com.example.model.TeamStatus
 import com.example.model.TeamTask
+import com.example.model.TeamTaskPriority
 import com.example.model.TeamTaskStatus
 import com.example.model.TeamType
 import com.example.model.UserProfile
@@ -131,6 +132,9 @@ fun shouldUserReceiveNotification(
         "broadcast", "announcement" -> true
         "team_suspended", "team_under_review", "team_resumed" -> true
         "idea" -> true
+        "task", "task_assigned", "task_updated", "task_overdue",
+        "calendar_event", "competition_reminder", "low_stock" ->
+            notif.recipientUserId == "all" || (userId.isNotBlank() && notif.recipientUserId == userId)
         "new_member" -> userId.isBlank() || notif.targetId != userId
         "support_ticket" -> isManager
         "support_reply" -> userId.isNotBlank() && notif.recipientUserId == userId
@@ -280,7 +284,7 @@ class BlackseaRepository(val db: FirebaseFirestore) {
         }
     }
 
-    private fun tasksCollection(teamId: String): CollectionReference {
+    internal fun tasksCollection(teamId: String): CollectionReference {
         val cleanTeamId = teamId.ifBlank { PLATFORM_MAIN_TEAM_ID }
         return db.collection("teams").document(cleanTeamId).collection("tasks")
     }
@@ -2575,6 +2579,7 @@ class BlackseaRepository(val db: FirebaseFirestore) {
                     val normalized = roleName.trim().lowercase(Locale.forLanguageTag("tr-TR"))
                     normalized in setOf(
                         "yönetici", "yonetici",
+                        "okul yöneticisi", "okul yoneticisi",
                         "takım kaptanı", "takim kaptani",
                         "yetkili öğretmen", "yetkili ogretmen"
                     )
@@ -2823,8 +2828,36 @@ class BlackseaRepository(val db: FirebaseFirestore) {
                 logDebugWarn("Repository", "Idea cleanup skipped during team delete", e)
             }
 
-            // 3. Delete files, announcements, tasks, support_tickets
-            listOf("files", "announcements", "tasks", "support_tickets").forEach { subCol ->
+            // 2b. Delete projects and nested test_logs/activity
+            try {
+                val projectsSnap = teamRef.collection("projects").get().await()
+                for (projDoc in projectsSnap.documents) {
+                    val logsSnap = projDoc.reference.collection("test_logs").get().await()
+                    deleteCollectionRefs(logsSnap.documents.map { it.reference })
+                    val actSnap = projDoc.reference.collection("activity").get().await()
+                    deleteCollectionRefs(actSnap.documents.map { it.reference })
+                }
+                deleteCollectionRefs(projectsSnap.documents.map { it.reference })
+            } catch (e: Exception) {
+                logDebugWarn("Repository", "Projects cleanup skipped during team delete", e)
+            }
+
+            // 2c. Delete task comments
+            try {
+                val tasksSnap = teamRef.collection("tasks").get().await()
+                for (taskDoc in tasksSnap.documents) {
+                    val cSnap = taskDoc.reference.collection("comments").get().await()
+                    deleteCollectionRefs(cSnap.documents.map { it.reference })
+                }
+            } catch (e: Exception) {
+                logDebugWarn("Repository", "Task comments cleanup skipped during team delete", e)
+            }
+
+            // 3. Delete files, announcements, tasks, support_tickets, calendar, competitions, inventory
+            listOf(
+                "files", "announcements", "tasks", "support_tickets",
+                "calendar_events", "competitions", "inventory", "inventory_logs"
+            ).forEach { subCol ->
                 try {
                     val snap = teamRef.collection(subCol).get().await()
                     deleteCollectionRefs(snap.documents.map { it.reference })
@@ -3491,6 +3524,55 @@ class BlackseaRepository(val db: FirebaseFirestore) {
             }
     }
 
+    suspend fun createCustomRoom(
+        teamId: String = PLATFORM_MAIN_TEAM_ID,
+        name: String,
+        description: String
+    ): Result<ChatRoom> {
+        val cleanTeamId = teamId.ifBlank { PLATFORM_MAIN_TEAM_ID }
+        val cleanName = name.trim().take(60)
+        if (cleanName.length < 2) {
+            return Result.failure(IllegalArgumentException("Oda adı en az 2 karakter olmalıdır."))
+        }
+        val slug = cleanName.lowercase(Locale.ROOT)
+            .replace("ç", "c").replace("ğ", "g").replace("ı", "i")
+            .replace("ö", "o").replace("ş", "s").replace("ü", "u")
+            .replace(Regex("[^a-z0-9]+"), "_")
+            .trim('_')
+            .take(36)
+            .ifBlank { "oda" }
+        val roomId = "${slug}_${System.currentTimeMillis() % 10000}"
+        val cleanDesc = description.trim().ifBlank { "$cleanName sohbet ve çalışma odası" }.take(200)
+        return try {
+            requireUserId()
+            roomsCollection(cleanTeamId).document(roomId).set(
+                mapOf(
+                    "roomId" to roomId,
+                    "teamId" to cleanTeamId,
+                    "name" to cleanName.uppercase(Locale.forLanguageTag("tr-TR")),
+                    "description" to cleanDesc,
+                    "allowedTeam" to "all",
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(
+                ChatRoom(
+                    roomId = roomId,
+                    teamId = cleanTeamId,
+                    name = cleanName.uppercase(Locale.forLanguageTag("tr-TR")),
+                    description = cleanDesc,
+                    allowedTeam = "all"
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, "${workspacePathPrefix(cleanTeamId)}rooms/$roomId")
+            Result.failure(e)
+        }
+    }
+
     // ==========================================
     // MESSAGES (TEAM SCOPED)
     // ==========================================
@@ -3508,6 +3590,71 @@ class BlackseaRepository(val db: FirebaseFirestore) {
                 handleFirestoreError(error, OperationType.LIST, path)
                 emit(emptyList())
             }
+    }
+
+    fun observeMessagesPaged(
+        roomId: String,
+        teamId: String = PLATFORM_MAIN_TEAM_ID,
+        limit: Int = 80
+    ): Flow<List<ChatMessage>> {
+        val cleanTeamId = teamId.ifBlank { PLATFORM_MAIN_TEAM_ID }
+        val path = "${workspacePathPrefix(cleanTeamId)}rooms/$roomId/messages"
+        val safeLimit = limit.coerceIn(20, 500).toLong()
+        return roomsCollection(cleanTeamId).document(roomId).collection("messages")
+            .orderBy("createdAt", com.google.firebase.firestore.Query.Direction.DESCENDING)
+            .limit(safeLimit)
+            .snapshots()
+            .map { snapshot ->
+                snapshot.toObjects(ChatMessage::class.java)
+                    .sortedBy { it.createdAt?.toDate()?.time ?: Long.MAX_VALUE }
+            }
+            .catch { error ->
+                handleFirestoreError(error, OperationType.LIST, path)
+                emit(emptyList())
+            }
+    }
+
+    suspend fun toggleMessageReaction(
+        roomId: String,
+        messageId: String,
+        emoji: String,
+        teamId: String = PLATFORM_MAIN_TEAM_ID
+    ): Result<Unit> {
+        val cleanEmoji = emoji.trim().take(12)
+        if (cleanEmoji.isBlank()) return Result.success(Unit)
+        val cleanTeamId = teamId.ifBlank { PLATFORM_MAIN_TEAM_ID }
+        val path = "${workspacePathPrefix(cleanTeamId)}rooms/$roomId/messages/$messageId"
+        val docRef = roomsCollection(cleanTeamId).document(roomId).collection("messages").document(messageId)
+        return try {
+            val uid = requireUserId()
+            db.runTransaction { tx ->
+                val snap = tx.get(docRef)
+                if (!snap.exists()) return@runTransaction
+                @Suppress("UNCHECKED_CAST")
+                val currentRaw = snap.get("reactions") as? Map<String, List<String>> ?: emptyMap()
+                val updatedMap = currentRaw.mapValues { (_, list) -> list.toMutableList() }.toMutableMap()
+                val reactors = updatedMap.getOrPut(cleanEmoji) { mutableListOf() }
+                if (uid in reactors) {
+                    reactors.removeAll { it == uid }
+                    if (reactors.isEmpty()) updatedMap.remove(cleanEmoji)
+                } else {
+                    reactors.add(uid)
+                }
+                tx.update(
+                    docRef,
+                    mapOf(
+                        "reactions" to updatedMap.mapValues { it.value.distinct() },
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }.await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
     }
 
     suspend fun sendMessage(
@@ -3997,7 +4144,11 @@ class BlackseaRepository(val db: FirebaseFirestore) {
         uploadedByRoles: List<String> = emptyList(),
         notifyTeam: Boolean = false,
         teamId: String = PLATFORM_MAIN_TEAM_ID,
-        teamName: String = "BlackSea Robotics"
+        teamName: String = "BlackSea Robotics",
+        scopeType: String = "general",
+        projectId: String = "",
+        projectName: String = "",
+        subTeam: String = ""
     ) {
         val uid = requireUserId()
         val cleanTeamId = teamId.ifBlank { PLATFORM_MAIN_TEAM_ID }
@@ -4005,6 +4156,10 @@ class BlackseaRepository(val db: FirebaseFirestore) {
         val safeContent = content.take(200_000)
         val safeDownloadUrl = if (downloadUrl.startsWith("data:") && downloadUrl.length > 500_000) "" else downloadUrl
         val safeThumbUrl = if (thumbnailUrl.startsWith("data:") && thumbnailUrl.length > 350_000) "" else thumbnailUrl
+        val normalizedScope = when (scopeType.trim().lowercase()) {
+            "subteam", "project" -> scopeType.trim().lowercase()
+            else -> "general"
+        }
         val payload = mapOf(
             "teamId" to cleanTeamId,
             "roomId" to roomId,
@@ -4021,6 +4176,10 @@ class BlackseaRepository(val db: FirebaseFirestore) {
             "storagePath" to storagePath,
             "thumbnailUrl" to safeThumbUrl,
             "mediaDurationMs" to mediaDurationMs,
+            "scopeType" to normalizedScope,
+            "projectId" to projectId.trim().take(128),
+            "projectName" to projectName.trim().take(140),
+            "subTeam" to subTeam.trim().take(80),
             "createdAt" to FieldValue.serverTimestamp()
         )
         try {
@@ -4152,9 +4311,11 @@ class BlackseaRepository(val db: FirebaseFirestore) {
                     .sortedWith(
                         compareBy<TeamTask> {
                             when (TeamTaskStatus.normalize(it.status)) {
-                                TeamTaskStatus.IN_PROGRESS -> 0
-                                TeamTaskStatus.TODO -> 1
-                                else -> 2
+                                TeamTaskStatus.IN_REVIEW -> 0
+                                TeamTaskStatus.IN_PROGRESS -> 1
+                                TeamTaskStatus.TODO -> 2
+                                TeamTaskStatus.DONE -> 3
+                                else -> 4
                             }
                         }.thenByDescending { it.createdAt?.toDate()?.time ?: Long.MAX_VALUE }
                     )
@@ -4173,9 +4334,18 @@ class BlackseaRepository(val db: FirebaseFirestore) {
         assignedToId: String = "",
         assignedToName: String = "",
         createdByName: String,
-        priority: String = "Orta",
+        priority: String = TeamTaskPriority.NORMAL,
         dueDateText: String = "",
-        teamName: String = ""
+        teamName: String = "",
+        assigneeIds: List<String> = emptyList(),
+        assigneeNames: List<String> = emptyList(),
+        projectId: String = "",
+        projectName: String = "",
+        startDateMs: Long = 0L,
+        dueDateMs: Long = 0L,
+        attachmentUrl: String = "",
+        attachmentName: String = "",
+        attachmentType: String = ""
     ): Result<String> {
         val cleanTeamId = teamId.ifBlank { PLATFORM_MAIN_TEAM_ID }
         val cleanTitle = title.trim().take(140)
@@ -4187,30 +4357,50 @@ class BlackseaRepository(val db: FirebaseFirestore) {
         } catch (e: Exception) {
             return Result.failure(e)
         }
+        val cleanAssigneeIds = (assigneeIds + listOfNotNull(assignedToId.takeIf { it.isNotBlank() }))
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .distinct()
+        val cleanAssigneeNames = (assigneeNames + listOfNotNull(assignedToName.takeIf { it.isNotBlank() }))
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .distinct()
+        val primaryAssigneeId = cleanAssigneeIds.firstOrNull().orEmpty().take(128)
+        val primaryAssigneeName = cleanAssigneeNames.joinToString(", ").take(160)
+        val normalizedPriority = TeamTaskPriority.normalize(priority)
         val docRef = tasksCollection(cleanTeamId).document()
         val payload = mapOf(
             "teamId" to cleanTeamId,
             "title" to cleanTitle,
-            "description" to description.trim().take(1000),
+            "description" to description.trim().take(1500),
             "subTeam" to subTeam.ifBlank { TeamType.GENERAL.displayName }.take(80),
-            "assignedToId" to assignedToId.trim().take(128),
-            "assignedToName" to assignedToName.trim().take(120),
+            "assignedToId" to primaryAssigneeId,
+            "assignedToName" to primaryAssigneeName,
+            "assigneeIds" to cleanAssigneeIds,
+            "assigneeNames" to cleanAssigneeNames,
+            "projectId" to projectId.trim().take(128),
+            "projectName" to projectName.trim().take(140),
             "createdById" to uid,
             "createdByName" to createdByName.trim().ifBlank { "Takım Üyesi" }.take(120),
-            "priority" to (priority.takeIf { it in listOf("Düşük", "Orta", "Yüksek") } ?: "Orta"),
+            "priority" to normalizedPriority,
             "status" to TeamTaskStatus.TODO,
-            "dueDateText" to dueDateText.trim().take(40),
+            "startDateMs" to startDateMs.coerceAtLeast(0L),
+            "dueDateMs" to dueDateMs.coerceAtLeast(0L),
+            "dueDateText" to dueDateText.trim().take(60),
+            "attachmentUrl" to attachmentUrl.trim().take(1500),
+            "attachmentName" to attachmentName.trim().take(160),
+            "attachmentType" to attachmentType.trim().take(40),
             "createdAt" to FieldValue.serverTimestamp(),
             "updatedAt" to FieldValue.serverTimestamp()
         )
         return try {
             docRef.set(payload).await()
-            if (assignedToId.isNotBlank() && assignedToId != uid) {
+            cleanAssigneeIds.filter { it != uid }.forEach { recipientId ->
                 createNotification(
-                    recipientUserId = assignedToId,
+                    recipientUserId = recipientId,
                     title = "Yeni Görev Atandı",
                     message = "$createdByName size \"$cleanTitle\" görevini atadı.",
-                    type = "task",
+                    type = "task_assigned",
                     targetId = docRef.id,
                     senderName = createdByName,
                     senderId = uid,

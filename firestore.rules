@@ -43,8 +43,8 @@ service cloud.firestore {
     function userDataIsManager(u) {
       return u.get('isSuperAdmin', false) == true ||
         u.get('isPlatformAdmin', false) == true ||
-        u.get('role', '') in ['Yönetici', 'Takım Kaptanı', 'Yetkili Öğretmen'] ||
-        u.get('roles', []).hasAny(['Yönetici', 'Takım Kaptanı', 'Yetkili Öğretmen']);
+        u.get('role', '') in ['Yönetici', 'Okul Yöneticisi', 'Takım Kaptanı', 'Yetkili Öğretmen'] ||
+        u.get('roles', []).hasAny(['Yönetici', 'Okul Yöneticisi', 'Takım Kaptanı', 'Yetkili Öğretmen']);
     }
 
     function isActiveUser() {
@@ -83,8 +83,8 @@ service cloud.firestore {
     function membershipIsManager(m) {
       return membershipIsActive(m) && (
         m.get('isTeamAdmin', false) == true ||
-        m.get('role', '') in ['Yönetici', 'Takım Kaptanı', 'Yetkili Öğretmen'] ||
-        m.get('roles', []).hasAny(['Yönetici', 'Takım Kaptanı', 'Yetkili Öğretmen'])
+        m.get('role', '') in ['Yönetici', 'Okul Yöneticisi', 'Takım Kaptanı', 'Yetkili Öğretmen'] ||
+        m.get('roles', []).hasAny(['Yönetici', 'Okul Yöneticisi', 'Takım Kaptanı', 'Yetkili Öğretmen'])
       );
     }
 
@@ -172,12 +172,21 @@ service cloud.firestore {
         data.subTeam is string && data.subTeam.size() >= 1 && data.subTeam.size() <= 80 &&
         data.createdById is string && data.createdById.size() > 0 && data.createdById.size() <= 128 &&
         data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 120 &&
-        data.status in ['todo', 'in_progress', 'done'] &&
-        (!('description' in data) || (data.description is string && data.description.size() <= 1000)) &&
+        data.status in ['todo', 'in_progress', 'in_review', 'done', 'cancelled'] &&
+        (!('description' in data) || (data.description is string && data.description.size() <= 1500)) &&
         (!('assignedToId' in data) || (data.assignedToId is string && data.assignedToId.size() <= 128)) &&
-        (!('assignedToName' in data) || (data.assignedToName is string && data.assignedToName.size() <= 120)) &&
-        (!('priority' in data) || data.priority in ['Düşük', 'Orta', 'Yüksek']) &&
-        (!('dueDateText' in data) || (data.dueDateText is string && data.dueDateText.size() <= 40)) &&
+        (!('assignedToName' in data) || (data.assignedToName is string && data.assignedToName.size() <= 160)) &&
+        (!('assigneeIds' in data) || data.assigneeIds is list) &&
+        (!('assigneeNames' in data) || data.assigneeNames is list) &&
+        (!('projectId' in data) || (data.projectId is string && data.projectId.size() <= 128)) &&
+        (!('projectName' in data) || (data.projectName is string && data.projectName.size() <= 140)) &&
+        (!('priority' in data) || data.priority in ['Düşük', 'Orta', 'Normal', 'Yüksek', 'Acil']) &&
+        (!('startDateMs' in data) || (data.startDateMs is int && data.startDateMs >= 0)) &&
+        (!('dueDateMs' in data) || (data.dueDateMs is int && data.dueDateMs >= 0)) &&
+        (!('dueDateText' in data) || (data.dueDateText is string && data.dueDateText.size() <= 60)) &&
+        (!('attachmentUrl' in data) || (data.attachmentUrl is string && data.attachmentUrl.size() <= 1500)) &&
+        (!('attachmentName' in data) || (data.attachmentName is string && data.attachmentName.size() <= 160)) &&
+        (!('attachmentType' in data) || (data.attachmentType is string && data.attachmentType.size() <= 40)) &&
         data.createdAt is timestamp && data.createdAt <= request.time &&
         data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
@@ -210,7 +219,9 @@ service cloud.firestore {
           request.resource.data.get('role', '') != 'Yönetici' &&
           !('Yönetici' in request.resource.data.get('roles', []))) ||
          (request.resource.data.get('isSuperAdmin', false) == false &&
-          request.resource.data.get('isPlatformAdmin', false) == false));
+          request.resource.data.get('isPlatformAdmin', false) == false &&
+          !(request.resource.data.get('role', '') in ['Yönetici', 'Okul Yöneticisi', 'Takım Kaptanı', 'Yetkili Öğretmen']) &&
+          !request.resource.data.get('roles', []).hasAny(['Yönetici', 'Okul Yöneticisi', 'Takım Kaptanı', 'Yetkili Öğretmen'])));
 
       allow update: if isAuthenticated() && (
         isPlatformAdmin() ||
@@ -235,8 +246,8 @@ service cloud.firestore {
            request.resource.data.get('isSuperAdmin', false) == false) ||
           (hasMembership('blacksea_robotics', userId) &&
            membershipIsActive(getMembership('blacksea_robotics', userId)) &&
-           !(request.resource.data.get('role', '') in ['Yönetici', 'Takım Kaptanı', 'Yetkili Öğretmen']) &&
-           !request.resource.data.get('roles', []).hasAny(['Yönetici', 'Takım Kaptanı', 'Yetkili Öğretmen']))) &&
+           !(request.resource.data.get('role', '') in ['Yönetici', 'Okul Yöneticisi', 'Takım Kaptanı', 'Yetkili Öğretmen']) &&
+           !request.resource.data.get('roles', []).hasAny(['Yönetici', 'Okul Yöneticisi', 'Takım Kaptanı', 'Yetkili Öğretmen']))) &&
          (!('isSuperAdmin' in request.resource.data) ||
           request.resource.data.isSuperAdmin == resource.data.get('isSuperAdmin', false) ||
           request.resource.data.isSuperAdmin == false) &&
@@ -329,6 +340,8 @@ service cloud.firestore {
           allow update: if isActiveTeamMember(teamId) && teamIsApproved(teamId) && (
             (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['isPinned', 'updatedAt']) &&
               (resource.data.senderId == request.auth.uid || isTeamManager(teamId))) ||
+            (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['reactions', 'updatedAt']) &&
+              request.resource.data.reactions is map) ||
             (resource.data.senderId == request.auth.uid &&
               request.resource.data.senderId == resource.data.senderId &&
               request.resource.data.createdAt == resource.data.createdAt &&
@@ -384,9 +397,148 @@ service cloud.firestore {
           request.resource.data.createdAt == resource.data.createdAt &&
           (isTeamManager(teamId) ||
            resource.data.createdById == request.auth.uid ||
-           resource.data.assignedToId == request.auth.uid ||
+           resource.data.get('assignedToId', '') == request.auth.uid ||
+           (request.auth.uid in resource.data.get('assigneeIds', [])) ||
            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt']));
         allow delete: if isTeamManager(teamId) || (isActiveTeamMember(teamId) && teamIsApproved(teamId) && resource.data.createdById == request.auth.uid);
+
+        match /comments/{commentId} {
+          allow read: if isActiveTeamMember(teamId);
+          allow create: if isActiveTeamMember(teamId) &&
+            teamIsApproved(teamId) &&
+            request.resource.data.authorId == request.auth.uid &&
+            request.resource.data.text is string &&
+            request.resource.data.text.size() >= 1 &&
+            request.resource.data.text.size() <= 1000;
+          allow delete: if isTeamManager(teamId) || (isActiveTeamMember(teamId) && teamIsApproved(teamId) && resource.data.authorId == request.auth.uid);
+        }
+      }
+
+      // --- ROBOT LABORATUVARI (TEAM ISOLATED) ---
+      match /projects/{projectId} {
+        allow read: if isActiveTeamMember(teamId);
+        allow create: if isActiveTeamMember(teamId) &&
+          teamIsApproved(teamId) &&
+          isValidId(projectId) &&
+          request.resource.data.teamId == teamId &&
+          request.resource.data.createdById == request.auth.uid &&
+          request.resource.data.name is string &&
+          request.resource.data.name.size() >= 2 &&
+          request.resource.data.name.size() <= 120 &&
+          request.resource.data.status in ['planning', 'in_progress', 'testing', 'completed', 'archived'];
+        allow update: if isActiveTeamMember(teamId) &&
+          teamIsApproved(teamId) &&
+          isValidId(projectId) &&
+          request.resource.data.teamId == teamId &&
+          request.resource.data.createdAt == resource.data.createdAt &&
+          request.resource.data.name is string &&
+          request.resource.data.name.size() >= 2 &&
+          request.resource.data.name.size() <= 120 &&
+          request.resource.data.status in ['planning', 'in_progress', 'testing', 'completed', 'archived'];
+        allow delete: if isTeamManager(teamId) || (isActiveTeamMember(teamId) && teamIsApproved(teamId) && resource.data.createdById == request.auth.uid);
+
+        match /test_logs/{logId} {
+          allow read: if isActiveTeamMember(teamId);
+          allow create: if isActiveTeamMember(teamId) &&
+            teamIsApproved(teamId) &&
+            request.resource.data.teamId == teamId &&
+            request.resource.data.authorId == request.auth.uid &&
+            request.resource.data.title is string &&
+            request.resource.data.title.size() >= 2 &&
+            request.resource.data.title.size() <= 140;
+          allow delete: if isTeamManager(teamId) || (isActiveTeamMember(teamId) && teamIsApproved(teamId) && resource.data.authorId == request.auth.uid);
+        }
+
+        match /activity/{actId} {
+          allow read: if isActiveTeamMember(teamId);
+          allow create: if isActiveTeamMember(teamId) &&
+            teamIsApproved(teamId) &&
+            request.resource.data.teamId == teamId &&
+            request.resource.data.actorId == request.auth.uid;
+          allow delete: if isTeamManager(teamId);
+        }
+      }
+
+      // --- TAKVİM & YARIŞMA YÖNETİMİ (TEAM ISOLATED) ---
+      match /calendar_events/{eventId} {
+        allow read: if isActiveTeamMember(teamId);
+        allow create: if isActiveTeamMember(teamId) &&
+          teamIsApproved(teamId) &&
+          isValidId(eventId) &&
+          request.resource.data.teamId == teamId &&
+          request.resource.data.createdById == request.auth.uid &&
+          request.resource.data.title is string &&
+          request.resource.data.title.size() >= 2 &&
+          request.resource.data.title.size() <= 140 &&
+          request.resource.data.eventType in ['meeting', 'workday', 'robot_test', 'competition', 'deadline', 'delivery', 'event', 'announcement'];
+        allow update: if isActiveTeamMember(teamId) &&
+          teamIsApproved(teamId) &&
+          request.resource.data.teamId == teamId &&
+          request.resource.data.createdAt == resource.data.createdAt &&
+          (isTeamManager(teamId) || resource.data.createdById == request.auth.uid);
+        allow delete: if isTeamManager(teamId) || (isActiveTeamMember(teamId) && teamIsApproved(teamId) && resource.data.createdById == request.auth.uid);
+      }
+
+      match /competitions/{competitionId} {
+        allow read: if isActiveTeamMember(teamId);
+        allow create: if isActiveTeamMember(teamId) &&
+          teamIsApproved(teamId) &&
+          isValidId(competitionId) &&
+          request.resource.data.teamId == teamId &&
+          request.resource.data.createdById == request.auth.uid &&
+          request.resource.data.name is string &&
+          request.resource.data.name.size() >= 2 &&
+          request.resource.data.name.size() <= 140 &&
+          request.resource.data.prepStage in ['planning', 'registered', 'in_prep', 'ready', 'competed'] &&
+          request.resource.data.participationStatus in ['considering', 'applied', 'accepted', 'competed', 'cancelled'];
+        allow update: if isActiveTeamMember(teamId) &&
+          teamIsApproved(teamId) &&
+          request.resource.data.teamId == teamId &&
+          request.resource.data.createdAt == resource.data.createdAt &&
+          (isTeamManager(teamId) || resource.data.createdById == request.auth.uid);
+        allow delete: if isTeamManager(teamId) || (isActiveTeamMember(teamId) && teamIsApproved(teamId) && resource.data.createdById == request.auth.uid);
+      }
+
+      // --- MALZEME ENVANTERİ (TEAM ISOLATED, NON-NEGATIVE ENFORCED) ---
+      match /inventory/{itemId} {
+        allow read: if isActiveTeamMember(teamId);
+        allow create: if isActiveTeamMember(teamId) &&
+          teamIsApproved(teamId) &&
+          isValidId(itemId) &&
+          request.resource.data.teamId == teamId &&
+          request.resource.data.createdById == request.auth.uid &&
+          request.resource.data.name is string &&
+          request.resource.data.name.size() >= 2 &&
+          request.resource.data.name.size() <= 120 &&
+          request.resource.data.quantity is int &&
+          request.resource.data.quantity >= 0 &&
+          request.resource.data.get('loanedQuantity', 0) is int &&
+          request.resource.data.get('loanedQuantity', 0) >= 0 &&
+          request.resource.data.get('minStockThreshold', 0) is int &&
+          request.resource.data.get('minStockThreshold', 0) >= 0;
+        allow update: if isActiveTeamMember(teamId) &&
+          teamIsApproved(teamId) &&
+          request.resource.data.teamId == teamId &&
+          request.resource.data.createdAt == resource.data.createdAt &&
+          request.resource.data.quantity is int &&
+          request.resource.data.quantity >= 0 &&
+          request.resource.data.get('loanedQuantity', 0) is int &&
+          request.resource.data.get('loanedQuantity', 0) >= 0 &&
+          request.resource.data.get('minStockThreshold', 0) is int &&
+          request.resource.data.get('minStockThreshold', 0) >= 0;
+        allow delete: if isTeamManager(teamId) || (isActiveTeamMember(teamId) && teamIsApproved(teamId) && resource.data.createdById == request.auth.uid);
+      }
+
+      match /inventory_logs/{logId} {
+        allow read: if isActiveTeamMember(teamId);
+        allow create: if isActiveTeamMember(teamId) &&
+          teamIsApproved(teamId) &&
+          request.resource.data.teamId == teamId &&
+          request.resource.data.actorUserId == request.auth.uid &&
+          request.resource.data.resultingQuantity is int &&
+          request.resource.data.resultingQuantity >= 0;
+        allow update: if false;
+        allow delete: if isTeamManager(teamId);
       }
 
       match /support_tickets/{ticketId} {
@@ -419,7 +571,7 @@ service cloud.firestore {
           (request.resource.data.userId == request.auth.uid &&
            request.resource.data.status == 'pending' &&
            request.resource.data.isTeamAdmin == false &&
-           !(request.resource.data.role in ['Yönetici', 'Takım Kaptanı', 'Yetkili Öğretmen']) &&
+           !(request.resource.data.role in ['Yönetici', 'Okul Yöneticisi', 'Takım Kaptanı', 'Yetkili Öğretmen']) &&
            teamIsApproved(request.resource.data.teamId)) ||
           (request.resource.data.userId == request.auth.uid &&
            request.resource.data.teamId == 'blacksea_robotics' &&
@@ -434,7 +586,7 @@ service cloud.firestore {
              request.resource.data.role != 'Yönetici' &&
              !('Yönetici' in request.resource.data.roles) &&
              ((request.resource.data.isTeamAdmin == false &&
-               !(request.resource.data.role in ['Yönetici', 'Takım Kaptanı', 'Yetkili Öğretmen'])) ||
+               !(request.resource.data.role in ['Yönetici', 'Okul Yöneticisi', 'Takım Kaptanı', 'Yetkili Öğretmen'])) ||
               (hasUserDoc() &&
                userDataIsActive(getUserData()) &&
                userDataIsManager(getUserData()) &&
@@ -506,6 +658,8 @@ service cloud.firestore {
         allow update: if isActiveTeamMember('blacksea_robotics') && (
           (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['isPinned', 'updatedAt']) &&
             (resource.data.senderId == request.auth.uid || isTeamManager('blacksea_robotics'))) ||
+          (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['reactions', 'updatedAt']) &&
+            request.resource.data.reactions is map) ||
           (resource.data.senderId == request.auth.uid &&
             request.resource.data.senderId == resource.data.senderId &&
             request.resource.data.createdAt == resource.data.createdAt &&

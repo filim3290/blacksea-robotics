@@ -115,6 +115,9 @@ fun FilesScreen(
     var fileToDelete by remember { mutableStateOf<SharedProjectFile?>(null) }
     var isDeletingFile by remember { mutableStateOf(false) }
 
+    var scopeFilter by remember { mutableStateOf("all") } // all, general, subteam, project
+    var uploadScopeType by remember { mutableStateOf("general") }
+
     // Real File Upload State
     var pickedFileUri by remember { mutableStateOf<Uri?>(null) }
     var pickedFileName by remember { mutableStateOf("") }
@@ -205,6 +208,26 @@ fun FilesScreen(
                             )
                         }
                     }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        listOf(
+                            "all" to "Tüm Alanlar",
+                            "general" to "Genel",
+                            "subteam" to "Alt Ekip",
+                            "project" to "Proje"
+                        ).forEach { (key, label) ->
+                            FilterChip(
+                                selected = scopeFilter == key,
+                                onClick = { scopeFilter = key },
+                                label = { Text(label, fontSize = 11.sp) }
+                            )
+                        }
+                    }
                 }
             }
 
@@ -217,9 +240,9 @@ fun FilesScreen(
                     .fillMaxWidth()
             ) { pageIndex ->
                 val pageTypeFilter = fileTypes[pageIndex]
-                val pageFiles = remember(files, pageTypeFilter) {
+                val pageFiles = remember(files, pageTypeFilter, scopeFilter) {
                     files.filter { file ->
-                        when (pageTypeFilter) {
+                        val matchesType = when (pageTypeFilter) {
                             "Hepsi" -> true
                             "Kod" -> file.fileType == "code"
                             "Görsel" -> file.fileType == "image"
@@ -231,6 +254,9 @@ fun FilesScreen(
                             "Belge" -> file.fileType == "doc" || file.fileType == "text"
                             else -> true
                         }
+                        val normalizedFileScope = file.scopeType.ifBlank { "general" }
+                        val matchesScope = scopeFilter == "all" || normalizedFileScope.equals(scopeFilter, ignoreCase = true)
+                        matchesType && matchesScope
                     }
                 }
 
@@ -385,6 +411,16 @@ fun FilesScreen(
                                 }
                             }
                         }
+                        Text("Kapsam Alanı", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = ext.textSecondary)
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf("general" to "Genel", "subteam" to "Alt Ekip", "project" to "Proje").forEach { (key, label) ->
+                                FilterChip(
+                                    selected = uploadScopeType == key,
+                                    onClick = { uploadScopeType = key },
+                                    label = { Text(label, fontSize = 11.sp) }
+                                )
+                            }
+                        }
                     }
                 },
                 confirmButton = {},
@@ -447,7 +483,9 @@ fun FilesScreen(
                                 uploadedByRoles = currentUserProfile?.roles ?: emptyList(),
                                 notifyTeam = true,
                                 teamId = activeTeamId,
-                                teamName = activeTeamName
+                                teamName = activeTeamName,
+                                scopeType = uploadScopeType,
+                                subTeam = if (uploadScopeType == "subteam") (currentUserProfile?.team ?: "") else ""
                             )
 
                             isUploading = false

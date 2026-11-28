@@ -280,7 +280,8 @@ object TeamNotificationDispatcher {
     fun resolveChannelId(type: String): String {
         return when (type.lowercase()) {
             "update" -> CHANNEL_UPDATES
-            "broadcast", "announcement", "team_suspended", "team_under_review", "team_resumed", "team_reopened_watch" -> CHANNEL_ANNOUNCEMENTS
+            "broadcast", "announcement", "team_suspended", "team_under_review", "team_resumed", "team_reopened_watch",
+            "task_overdue", "competition_reminder" -> CHANNEL_ANNOUNCEMENTS
             "message" -> CHANNEL_MESSAGES
             else -> CHANNEL_TEAM
         }
@@ -464,9 +465,15 @@ object TeamNotificationDispatcher {
             if (obsoleteUpdates.isNotEmpty()) {
                 markIdsAsDispatched(prefs, idsKey, obsoleteUpdates.map { it.id })
             }
-            if (activeToDispatch.isEmpty()) return 0
+            val (disabledByPrefs, enabledToDispatch) = activeToDispatch.partition { notif ->
+                !NotificationPreferences.isCategoryEnabledForType(appCtx, userId, notif.type)
+            }
+            if (disabledByPrefs.isNotEmpty()) {
+                markIdsAsDispatched(prefs, idsKey, disabledByPrefs.map { it.id })
+            }
+            if (enabledToDispatch.isEmpty()) return 0
 
-            val (messageNotifs, nonMessageNotifs) = activeToDispatch.partition {
+            val (messageNotifs, nonMessageNotifs) = enabledToDispatch.partition {
                 it.type.equals("message", ignoreCase = true)
             }
 

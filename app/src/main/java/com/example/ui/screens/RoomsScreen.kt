@@ -51,6 +51,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AddReaction
 import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
@@ -65,6 +67,7 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -165,15 +168,25 @@ fun RoomsScreen(
     val activeTeamName = activeTeam.name.ifBlank { "BlackSea Robotics" }
     val storagePrefix = if (activeTeamId == com.example.model.PLATFORM_MAIN_TEAM_ID) "" else "teams/$activeTeamId/"
 
-    val rooms = remember {
-        listOf(
+    val observedRooms by remember(activeTeamId) {
+        repository.observeRooms(activeTeamId)
+    }.collectAsState(initial = emptyList())
+
+    val rooms = remember(observedRooms) {
+        val defaultIds = setOf("general", "software", "mechanic", "pr")
+        val defaults = listOf(
             Pair("general", "GENEL EKİP ODASI"),
             Pair("software", "YAZILIM EKİBİ"),
             Pair("mechanic", "MEKANİK EKİBİ"),
             Pair("pr", "PR EKİBİ")
         )
+        val custom = observedRooms
+            .filter { it.roomId.isNotBlank() && it.roomId !in defaultIds }
+            .sortedBy { it.name }
+            .map { Pair(it.roomId, it.name.ifBlank { it.roomId.uppercase() }) }
+        defaults + custom
     }
-    val initialRoomIdx = remember(rooms) {
+    val initialRoomIdx = remember(initialRoomId, rooms) {
         rooms.indexOfFirst { it.first == initialRoomId }.takeIf { it >= 0 } ?: 0
     }
     val pagerState = rememberPagerState(
@@ -183,14 +196,24 @@ fun RoomsScreen(
     val chipRowState = rememberLazyListState()
     val selectedRoomId = rooms.getOrElse(pagerState.currentPage) { rooms.first() }.first
 
-    LaunchedEffect(initialRoomId) {
+    var isSearchOpen by remember(activeTeamId) { mutableStateOf(false) }
+    var searchQuery by remember(activeTeamId) { mutableStateOf("") }
+    var messageLimitByRoom by remember(activeTeamId) { mutableStateOf<Map<String, Int>>(emptyMap()) }
+    var showCreateRoomDialog by remember { mutableStateOf(false) }
+    var newRoomName by remember { mutableStateOf("") }
+    var newRoomDesc by remember { mutableStateOf("") }
+    var isCreatingRoom by remember { mutableStateOf(false) }
+
+    LaunchedEffect(initialRoomId, rooms.size) {
         val idx = rooms.indexOfFirst { it.first == initialRoomId }
         if (idx >= 0 && pagerState.currentPage != idx) {
             pagerState.scrollToPage(idx)
         }
     }
-    LaunchedEffect(pagerState.currentPage) {
-        chipRowState.animateScrollToItem(pagerState.currentPage)
+    LaunchedEffect(pagerState.currentPage, rooms.size) {
+        if (rooms.isNotEmpty()) {
+            chipRowState.animateScrollToItem(pagerState.currentPage.coerceIn(0, rooms.lastIndex))
+        }
     }
     DisposableEffect(selectedRoomId, activeTeamId, currentUserProfile?.userId, currentUserProfile?.id) {
         val activeUid = currentUserProfile?.userId?.ifBlank { currentUserProfile.id }.orEmpty()
@@ -199,8 +222,9 @@ fun RoomsScreen(
             TeamNotificationDispatcher.setActiveChatRoom(context, activeUid, null, activeTeamId)
         }
     }
-    val messages by remember(selectedRoomId, activeTeamId) {
-        repository.observeMessages(selectedRoomId, teamId = activeTeamId)
+    val selectedRoomLimit = messageLimitByRoom[selectedRoomId] ?: 80
+    val messages by remember(selectedRoomId, activeTeamId, selectedRoomLimit) {
+        repository.observeMessagesPaged(selectedRoomId, teamId = activeTeamId, limit = selectedRoomLimit)
     }.collectAsState(initial = emptyList())
 
     // Message Input State
@@ -484,6 +508,32 @@ fun RoomsScreen(
                             onDismissRequest = { showSelectionMoreMenu = false }
                         ) {
                             if (singleSelectedMessage != null) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    listOf("👍", "🚀", "❤️", "🔥", "💡", "✅").forEach { emoji ->
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = MaterialTheme.colorScheme.surfaceVariant,
+                                            modifier = Modifier.clickable {
+                                                val msgId = singleSelectedMessage.id
+                                                exitSelectionMode()
+                                                scope.launch {
+                                                    repository.toggleMessageReaction(selectedRoomId, msgId, emoji, activeTeamId)
+                                                }
+                                            }
+                                        ) {
+                                            Text(
+                                                text = emoji,
+                                                fontSize = 15.sp,
+                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                                HorizontalDivider()
                                 DropdownMenuItem(
                                     text = { Text("Yanıtla") },
                                     leadingIcon = {
@@ -617,33 +667,94 @@ fun RoomsScreen(
                     }
                 }
             } else {
-                LazyRow(
-                    state = chipRowState,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    itemsIndexed(rooms) { index, (_, title) ->
-                        val isSelectedRoom = pagerState.currentPage == index
-                        FilterChip(
-                            selected = isSelectedRoom,
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(end = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        LazyRow(
+                            state = chipRowState,
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            itemsIndexed(rooms) { index, (_, title) ->
+                                val isSelectedRoom = pagerState.currentPage == index
+                                FilterChip(
+                                    selected = isSelectedRoom,
+                                    onClick = {
+                                        scope.launch {
+                                            pagerState.animateScrollToPage(index)
+                                        }
+                                    },
+                                    label = {
+                                        Text(
+                                            text = title,
+                                            fontSize = 12.sp,
+                                            fontWeight = if (isSelectedRoom) FontWeight.Bold else FontWeight.Normal
+                                        )
+                                    },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = ElectricBlue,
+                                        selectedLabelColor = Color.White
+                                    )
+                                )
+                            }
+                            if (isAdmin) {
+                                item(key = "add_custom_room_chip") {
+                                    FilterChip(
+                                        selected = false,
+                                        onClick = { showCreateRoomDialog = true },
+                                        leadingIcon = {
+                                            Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        },
+                                        label = { Text("Oda", fontSize = 12.sp, fontWeight = FontWeight.SemiBold) },
+                                        modifier = Modifier.testTag("add_custom_room_button")
+                                    )
+                                }
+                            }
+                        }
+
+                        IconButton(
                             onClick = {
-                                scope.launch {
-                                    pagerState.animateScrollToPage(index)
+                                isSearchOpen = !isSearchOpen
+                                if (!isSearchOpen) searchQuery = ""
+                            },
+                            modifier = Modifier
+                                .size(40.dp)
+                                .testTag("rooms_search_toggle_button")
+                        ) {
+                            Icon(
+                                imageVector = if (isSearchOpen) Icons.Default.Close else Icons.Default.Search,
+                                contentDescription = if (isSearchOpen) "Aramayı Kapat" else "Mesajlarda Ara",
+                                tint = if (isSearchOpen) ElectricBlue else ext.textMuted
+                            )
+                        }
+                    }
+
+                    if (isSearchOpen) {
+                        OutlinedTextField(
+                            value = searchQuery,
+                            onValueChange = { searchQuery = it },
+                            placeholder = { Text("Mesaj, üye veya dosya ara...", fontSize = 13.sp) },
+                            singleLine = true,
+                            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                            trailingIcon = {
+                                if (searchQuery.isNotEmpty()) {
+                                    IconButton(onClick = { searchQuery = "" }) {
+                                        Icon(Icons.Default.Close, contentDescription = "Temizle", modifier = Modifier.size(18.dp))
+                                    }
                                 }
                             },
-                            label = {
-                                Text(
-                                    text = title,
-                                    fontSize = 12.sp,
-                                    fontWeight = if (isSelectedRoom) FontWeight.Bold else FontWeight.Normal
-                                )
-                            },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = ElectricBlue,
-                                selectedLabelColor = Color.White
-                            )
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 4.dp)
+                                .testTag("rooms_search_input"),
+                            shape = RoundedCornerShape(12.dp)
                         )
                     }
                 }
@@ -659,21 +770,35 @@ fun RoomsScreen(
                 .weight(1f)
                 .fillMaxWidth()
         ) { pageIndex ->
-            val pageRoomId = rooms[pageIndex].first
-            val pageMessages by if (pageRoomId == selectedRoomId) {
+            val pageRoomId = rooms.getOrElse(pageIndex) { rooms.first() }.first
+            val pageLimit = messageLimitByRoom[pageRoomId] ?: 80
+            val pageMessagesRaw by if (pageRoomId == selectedRoomId) {
                 rememberUpdatedState(messages)
             } else {
-                remember(pageRoomId, activeTeamId) {
-                    repository.observeMessages(pageRoomId, teamId = activeTeamId)
+                remember(pageRoomId, activeTeamId, pageLimit) {
+                    repository.observeMessagesPaged(pageRoomId, teamId = activeTeamId, limit = pageLimit)
                 }.collectAsState(initial = emptyList())
             }
+            val pageMessages = remember(pageMessagesRaw, searchQuery) {
+                val q = searchQuery.trim()
+                if (q.isBlank()) {
+                    pageMessagesRaw
+                } else {
+                    pageMessagesRaw.filter { msg ->
+                        msg.text.contains(q, ignoreCase = true) ||
+                            msg.senderName.contains(q, ignoreCase = true) ||
+                            msg.fileName.contains(q, ignoreCase = true)
+                    }
+                }
+            }
             val pageListState = rememberLazyListState()
-            LaunchedEffect(pageMessages.size, isKeyboardVisible) {
-                if (pageMessages.isNotEmpty()) {
+            val lastMessageKey = pageMessages.lastOrNull()?.id
+            LaunchedEffect(lastMessageKey, isKeyboardVisible) {
+                if (searchQuery.isBlank() && pageMessages.isNotEmpty()) {
                     pageListState.animateScrollToItem(pageMessages.size - 1)
                 }
             }
-            val pinnedMessages = remember(pageMessages) { pageMessages.filter { it.isPinned } }
+            val pinnedMessages = remember(pageMessagesRaw) { pageMessagesRaw.filter { it.isPinned } }
 
             Column(modifier = Modifier.fillMaxSize()) {
                 // Pinned Messages Banner
@@ -725,6 +850,26 @@ fun RoomsScreen(
                     state = pageListState,
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
+                    if (searchQuery.isBlank() && pageMessagesRaw.size >= pageLimit && pageLimit < 500) {
+                        item(key = "load_older_$pageRoomId") {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 8.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                TextButton(
+                                    onClick = {
+                                        messageLimitByRoom = messageLimitByRoom + (pageRoomId to (pageLimit + 80).coerceAtMost(500))
+                                    },
+                                    modifier = Modifier.testTag("load_older_messages_button")
+                                ) {
+                                    Text("Daha eski mesajları yükle (+80)", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                        }
+                    }
+
                     if (pageMessages.isEmpty()) {
                         item {
                             Box(
@@ -734,7 +879,7 @@ fun RoomsScreen(
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
-                                    text = "Bu odada henüz mesaj yok. İlk mesajı siz yazın!",
+                                    text = if (searchQuery.isNotBlank()) "Aramanızla eşleşen mesaj bulunamadı." else "Bu odada henüz mesaj yok. İlk mesajı siz yazın!",
                                     fontSize = 13.sp,
                                     color = ext.textMuted
                                 )
@@ -755,6 +900,7 @@ fun RoomsScreen(
                             val isMessageSelected = message.id in selectedMessageIds
                             MessageItemBubble(
                                 message = message,
+                                currentUserId = currentUid,
                                 isMyMessage = isMyMessage,
                                 isSelectionMode = isSelectionMode,
                                 canSelect = canSelectMessage,
@@ -777,6 +923,13 @@ fun RoomsScreen(
                                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                         isSelectionMode = true
                                         selectedMessageIds = setOf(message.id)
+                                    }
+                                },
+                                onToggleReaction = { emoji ->
+                                    if (message.id.isNotBlank()) {
+                                        scope.launch {
+                                            repository.toggleMessageReaction(pageRoomId, message.id, emoji, activeTeamId)
+                                        }
                                     }
                                 },
                                 onReply = { replyingTo = message },
@@ -1510,18 +1663,93 @@ fun RoomsScreen(
             }
         )
     }
+
+    if (showCreateRoomDialog && isAdmin) {
+        AlertDialog(
+            onDismissRequest = { if (!isCreatingRoom) showCreateRoomDialog = false },
+            title = { Text("Yeni Sohbet Odası", fontWeight = FontWeight.Bold, fontSize = 17.sp) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "${activeTeam.name} çalışma alanı için yeni bir alt ekip veya proje odası oluşturun:",
+                        fontSize = 12.sp,
+                        color = ext.textSecondary
+                    )
+                    OutlinedTextField(
+                        value = newRoomName,
+                        onValueChange = { newRoomName = it },
+                        label = { Text("Oda Adı *") },
+                        placeholder = { Text("Örn: Elektronik & Güç") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("create_room_name_input"),
+                        shape = RoundedCornerShape(10.dp)
+                    )
+                    OutlinedTextField(
+                        value = newRoomDesc,
+                        onValueChange = { newRoomDesc = it },
+                        label = { Text("Açıklama (isteğe bağlı)") },
+                        placeholder = { Text("Odanın kullanım amacı...") },
+                        maxLines = 2,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(10.dp)
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        if (isCreatingRoom || newRoomName.isBlank()) return@Button
+                        isCreatingRoom = true
+                        scope.launch {
+                            val result = repository.createCustomRoom(
+                                teamId = activeTeamId,
+                                name = newRoomName,
+                                description = newRoomDesc
+                            )
+                            isCreatingRoom = false
+                            result.onSuccess {
+                                newRoomName = ""
+                                newRoomDesc = ""
+                                showCreateRoomDialog = false
+                                Toast.makeText(context, "Yeni oda oluşturuldu.", Toast.LENGTH_SHORT).show()
+                            }.onFailure { err ->
+                                Toast.makeText(context, sanitizeUserErrorMessage(err, "Oda oluşturulamadı."), Toast.LENGTH_LONG).show()
+                            }
+                        }
+                    },
+                    enabled = !isCreatingRoom && newRoomName.trim().length >= 2,
+                    modifier = Modifier.testTag("confirm_create_room_button")
+                ) {
+                    if (isCreatingRoom) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), color = Color.White, strokeWidth = 2.dp)
+                    } else {
+                        Text("Oluştur", fontWeight = FontWeight.Bold)
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCreateRoomDialog = false }, enabled = !isCreatingRoom) {
+                    Text("İptal")
+                }
+            }
+        )
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 fun MessageItemBubble(
     message: ChatMessage,
+    currentUserId: String = "",
     isMyMessage: Boolean,
     isSelectionMode: Boolean = false,
     canSelect: Boolean = true,
     isSelected: Boolean = false,
     onToggleSelect: () -> Unit = {},
     onEnterSelectionMode: () -> Unit = {},
+    onToggleReaction: (String) -> Unit = {},
     onReply: () -> Unit,
     onOpenFile: (SharedProjectFile) -> Unit,
     onDownloadFile: (String) -> Unit
@@ -1996,6 +2224,85 @@ fun MessageItemBubble(
                                 fontSize = 10.sp,
                                 color = if (isMyMessage) Color.White.copy(alpha = 0.7f) else ext.textMuted
                             )
+                        }
+                    }
+                }
+            }
+
+            if (!isSelectionMode && message.id.isNotBlank()) {
+                var showReactionBar by remember(message.id) { mutableStateOf(false) }
+                val activeReactions = message.reactions.filter { it.value.isNotEmpty() }
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.padding(top = 4.dp)
+                ) {
+                    activeReactions.forEach { (emoji, users) ->
+                        val reactedByMe = currentUserId.isNotBlank() && currentUserId in users
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (reactedByMe) ElectricBlue.copy(alpha = 0.2f) else MaterialTheme.colorScheme.surfaceVariant,
+                            border = BorderStroke(
+                                1.dp,
+                                if (reactedByMe) ElectricBlue.copy(alpha = 0.6f) else ext.cardBorder
+                            ),
+                            modifier = Modifier.clickable { onToggleReaction(emoji) }
+                        ) {
+                            Text(
+                                text = "$emoji ${users.size}",
+                                fontSize = 11.sp,
+                                fontWeight = if (reactedByMe) FontWeight.Bold else FontWeight.Medium,
+                                color = if (reactedByMe) ext.accentBlue else MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                        border = BorderStroke(1.dp, ext.cardBorder),
+                        modifier = Modifier.clickable { showReactionBar = !showReactionBar }
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.AddReaction,
+                            contentDescription = "Tepki Ekle",
+                            tint = ext.textMuted,
+                            modifier = Modifier
+                                .padding(horizontal = 6.dp, vertical = 3.dp)
+                                .size(13.dp)
+                        )
+                    }
+                }
+
+                if (showReactionBar) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, ext.cardBorder),
+                        shadowElevation = 2.dp,
+                        modifier = Modifier.padding(top = 4.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            listOf("👍", "🚀", "❤️", "🔥", "💡", "✅").forEach { emoji ->
+                                Surface(
+                                    shape = CircleShape,
+                                    color = Color.Transparent,
+                                    modifier = Modifier.clickable {
+                                        showReactionBar = false
+                                        onToggleReaction(emoji)
+                                    }
+                                ) {
+                                    Text(
+                                        text = emoji,
+                                        fontSize = 15.sp,
+                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
                         }
                     }
                 }

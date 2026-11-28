@@ -88,12 +88,125 @@
         "createdById": { "type": "string" },
         "createdByName": { "type": "string" },
         "priority": { "type": "string" },
-        "status": { "type": "string", "enum": ["todo", "in_progress", "done"] },
+        "status": { "type": "string", "enum": ["todo", "in_progress", "in_review", "done", "cancelled"] },
         "dueDateText": { "type": "string" },
+        "projectId": { "type": "string" },
+        "projectName": { "type": "string" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["teamId", "title", "subTeam", "createdById", "createdByName", "status", "createdAt", "updatedAt"]
+    },
+    "TaskComment": {
+      "title": "TaskComment",
+      "description": "Comment on a team task",
+      "type": "object",
+      "properties": {
+        "teamId": { "type": "string" },
+        "taskId": { "type": "string" },
+        "authorId": { "type": "string" },
+        "authorName": { "type": "string" },
+        "text": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["teamId", "taskId", "authorId", "authorName", "text", "createdAt"]
+    },
+    "RobotProject": {
+      "title": "RobotProject",
+      "description": "Team-isolated robot engineering workspace (Mechanical, Electronic, Software, Test)",
+      "type": "object",
+      "properties": {
+        "teamId": { "type": "string" },
+        "name": { "type": "string" },
+        "description": { "type": "string" },
+        "status": { "type": "string", "enum": ["planning", "in_progress", "testing", "completed", "archived"] },
+        "leadUserId": { "type": "string" },
+        "leadUserName": { "type": "string" },
+        "createdById": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["teamId", "name", "status", "createdById", "createdAt", "updatedAt"]
+    },
+    "RobotTestLog": {
+      "title": "RobotTestLog",
+      "description": "Field/bench test and bug resolution log for a robot project",
+      "type": "object",
+      "properties": {
+        "teamId": { "type": "string" },
+        "projectId": { "type": "string" },
+        "title": { "type": "string" },
+        "subsystem": { "type": "string" },
+        "resultStatus": { "type": "string" },
+        "authorId": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["teamId", "projectId", "title", "authorId", "createdAt"]
+    },
+    "TeamCalendarEvent": {
+      "title": "TeamCalendarEvent",
+      "description": "Team-isolated calendar event",
+      "type": "object",
+      "properties": {
+        "teamId": { "type": "string" },
+        "title": { "type": "string" },
+        "eventType": { "type": "string", "enum": ["meeting", "workday", "robot_test", "competition", "deadline", "delivery", "event", "announcement"] },
+        "dateTimeMs": { "type": "integer" },
+        "createdById": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["teamId", "title", "eventType", "dateTimeMs", "createdById", "createdAt", "updatedAt"]
+    },
+    "TeamCompetition": {
+      "title": "TeamCompetition",
+      "description": "Team-isolated competition tracking record",
+      "type": "object",
+      "properties": {
+        "teamId": { "type": "string" },
+        "name": { "type": "string" },
+        "organizer": { "type": "string" },
+        "prepStage": { "type": "string", "enum": ["planning", "registered", "in_prep", "ready", "competed"] },
+        "participationStatus": { "type": "string", "enum": ["considering", "applied", "accepted", "competed", "cancelled"] },
+        "createdById": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["teamId", "name", "prepStage", "participationStatus", "createdById", "createdAt", "updatedAt"]
+    },
+    "InventoryItem": {
+      "title": "InventoryItem",
+      "description": "Team-isolated hardware/parts inventory item",
+      "type": "object",
+      "properties": {
+        "teamId": { "type": "string" },
+        "name": { "type": "string" },
+        "category": { "type": "string" },
+        "quantity": { "type": "integer" },
+        "unit": { "type": "string" },
+        "storageLocation": { "type": "string" },
+        "minStockThreshold": { "type": "integer" },
+        "loanedQuantity": { "type": "integer" },
+        "createdById": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["teamId", "name", "quantity", "createdById", "createdAt", "updatedAt"]
+    },
+    "InventoryTransactionLog": {
+      "title": "InventoryTransactionLog",
+      "description": "Audit log for team inventory stock changes and lending",
+      "type": "object",
+      "properties": {
+        "teamId": { "type": "string" },
+        "itemId": { "type": "string" },
+        "itemName": { "type": "string" },
+        "actionType": { "type": "string" },
+        "resultingQuantity": { "type": "integer" },
+        "actorUserId": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["teamId", "itemId", "actionType", "resultingQuantity", "actorUserId", "createdAt"]
     },
     "Room": {
       "title": "Room",
@@ -252,6 +365,34 @@
     "/teams/{teamId}/tasks/{taskId}": {
       "schema": "TeamTask",
       "description": "Isolated tasks for a team"
+    },
+    "/teams/{teamId}/tasks/{taskId}/comments/{commentId}": {
+      "schema": "TaskComment",
+      "description": "Comments on isolated team tasks"
+    },
+    "/teams/{teamId}/projects/{projectId}": {
+      "schema": "RobotProject",
+      "description": "Isolated robot laboratory projects for a team"
+    },
+    "/teams/{teamId}/projects/{projectId}/test_logs/{logId}": {
+      "schema": "RobotTestLog",
+      "description": "Isolated robot project test and development logs"
+    },
+    "/teams/{teamId}/calendar_events/{eventId}": {
+      "schema": "TeamCalendarEvent",
+      "description": "Isolated calendar events for a team"
+    },
+    "/teams/{teamId}/competitions/{competitionId}": {
+      "schema": "TeamCompetition",
+      "description": "Isolated competition tracking records for a team"
+    },
+    "/teams/{teamId}/inventory/{itemId}": {
+      "schema": "InventoryItem",
+      "description": "Isolated materials and equipment inventory for a team"
+    },
+    "/teams/{teamId}/inventory_logs/{logId}": {
+      "schema": "InventoryTransactionLog",
+      "description": "Isolated stock adjustment and lending logs for a team"
     },
     "/teams/{teamId}/rooms/{roomId}": {
       "schema": "Room",

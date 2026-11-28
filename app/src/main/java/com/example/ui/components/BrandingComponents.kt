@@ -486,10 +486,12 @@ fun RoleBadge(
     val isDark = MaterialTheme.blackseaColors.isDark
     val alpha = if (isDark) 0.22f else 0.13f
     val (bgColor, textColor) = when (role) {
+        "Okul Yöneticisi" -> Pair(Color(0xFF7C3AED).copy(alpha = alpha), if (isDark) Color(0xFFDDD6FE) else Color(0xFF5B21B6))
         "Yetkili Öğretmen", "Öğretmen" -> Pair(Color(0xFF8B5CF6).copy(alpha = alpha), if (isDark) Color(0xFFC4B5FD) else Color(0xFF6D28D9))
         "Takım Kaptanı", "Kaptan" -> Pair(PhoenixAmber.copy(alpha = alpha), if (isDark) Color(0xFFFCD34D) else Color(0xFFB45309))
         "Takım Yardımcısı" -> Pair(Color(0xFFF97316).copy(alpha = alpha), if (isDark) Color(0xFFFDBA74) else Color(0xFFC2410C))
         "Yönetici" -> Pair(Color(0xFFE11D48).copy(alpha = alpha), if (isDark) Color(0xFFFDA4AF) else Color(0xFFBE123C))
+        "Bölüm Sorumlusu", "Yazılım Sorumlusu", "Mekanik Sorumlusu", "PR Sorumlusu" -> Pair(Color(0xFF0EA5E9).copy(alpha = alpha), if (isDark) Color(0xFF7DD3FC) else Color(0xFF0369A1))
         "Elektronik Sorumlusu" -> Pair(ElectricBlue.copy(alpha = alpha), if (isDark) Color(0xFF38BDF8) else Color(0xFF0369A1))
         "Tasarım Sorumlusu" -> Pair(Color(0xFF10B981).copy(alpha = alpha), if (isDark) Color(0xFF34D399) else Color(0xFF047857))
         "Sosyal Medya Sorumlusu" -> Pair(PRColor.copy(alpha = alpha), if (isDark) PRDarkInk else PRLightInk)
@@ -511,7 +513,7 @@ fun RoleBadge(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            if (role in listOf("Yetkili Öğretmen", "Öğretmen", "Takım Kaptanı", "Kaptan", "Yönetici")) {
+            if (role in listOf("Okul Yöneticisi", "Yetkili Öğretmen", "Öğretmen", "Takım Kaptanı", "Kaptan", "Yönetici")) {
                 Icon(
                     imageVector = Icons.Default.Star,
                     contentDescription = null,

@@ -73,7 +73,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.material.icons.filled.Analytics
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.material.icons.filled.Inventory2
+import androidx.compose.material.icons.filled.PrecisionManufacturing
 import com.example.data.BlackseaRepository
+import com.example.data.WorkspaceRepository
 import com.example.model.ChatRoom
 import com.example.model.PLATFORM_MAIN_TEAM_ID
 import com.example.model.TeamInfo
@@ -87,6 +93,7 @@ import com.example.ui.components.UserRolesRow
 import com.example.ui.theme.blackseaColors
 import com.example.util.sanitizeUserErrorMessage
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -95,10 +102,12 @@ fun HomeScreen(
     repository: BlackseaRepository,
     currentUserProfile: UserProfile?,
     activeTeam: TeamInfo = TeamInfo.mainBlackseaTeam(),
+    workspaceRepo: WorkspaceRepository? = null,
     onNavigateToRoom: (String) -> Unit,
     onNavigateToIdeas: () -> Unit,
     onNavigateToFiles: () -> Unit,
     onNavigateToAdmin: () -> Unit = {},
+    onNavigateToWorkspace: (String) -> Unit = {},
     onSwitchTeam: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -130,6 +139,18 @@ fun HomeScreen(
     }.collectAsState(initial = emptyList())
     val tasks by remember(activeTeamId) {
         repository.observeTeamTasks(activeTeamId)
+    }.collectAsState(initial = emptyList())
+    val robotProjects by remember(activeTeamId, workspaceRepo) {
+        workspaceRepo?.observeRobotProjects(activeTeamId) ?: flowOf(emptyList())
+    }.collectAsState(initial = emptyList())
+    val calendarEvents by remember(activeTeamId, workspaceRepo) {
+        workspaceRepo?.observeCalendarEvents(activeTeamId) ?: flowOf(emptyList())
+    }.collectAsState(initial = emptyList())
+    val competitions by remember(activeTeamId, workspaceRepo) {
+        workspaceRepo?.observeCompetitions(activeTeamId) ?: flowOf(emptyList())
+    }.collectAsState(initial = emptyList())
+    val inventoryItems by remember(activeTeamId, workspaceRepo) {
+        workspaceRepo?.observeInventoryItems(activeTeamId) ?: flowOf(emptyList())
     }.collectAsState(initial = emptyList())
 
     val ext = MaterialTheme.blackseaColors
@@ -265,6 +286,98 @@ fun HomeScreen(
             }
         }
 
+        // Atölye Modülleri Quick Access Grid (Team Scoped)
+        item {
+            val openTaskCount = remember(tasks) { tasks.count { !TeamTaskStatus.isTerminal(it.status) } }
+            val upcomingCalCount = remember(calendarEvents, competitions) {
+                val now = System.currentTimeMillis()
+                calendarEvents.count { it.isUpcoming(now) } + competitions.count { (it.daysUntilCompetition(now) ?: -1L) >= 0L }
+            }
+            val lowStockCount = remember(inventoryItems) { inventoryItems.count { it.isLowStock() } }
+
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "Atölye & Çalışma Modülleri",
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onBackground
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    QuickStatCard(
+                        title = "Görevler",
+                        count = "$openTaskCount açık",
+                        icon = Icons.AutoMirrored.Filled.Assignment,
+                        color = ext.accentBlue,
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable { onNavigateToWorkspace("tasks") }
+                            .testTag("home_module_tasks")
+                    )
+                    QuickStatCard(
+                        title = "Robot Lab",
+                        count = "${robotProjects.size} proje",
+                        icon = Icons.Default.PrecisionManufacturing,
+                        color = if (ext.isDark) Color(0xFFA78BFA) else Color(0xFF6D28D9),
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable { onNavigateToWorkspace("robot_lab") }
+                            .testTag("home_module_robot_lab")
+                    )
+                    QuickStatCard(
+                        title = "Takvim",
+                        count = "$upcomingCalCount yakında",
+                        icon = Icons.Default.CalendarMonth,
+                        color = ext.amberText,
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable { onNavigateToWorkspace("calendar") }
+                            .testTag("home_module_calendar")
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    QuickStatCard(
+                        title = "Envanter",
+                        count = if (lowStockCount > 0) "$lowStockCount kritik" else "${inventoryItems.size} kayıt",
+                        icon = Icons.Default.Inventory2,
+                        color = if (lowStockCount > 0) ext.dangerText else ext.emeraldText,
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable { onNavigateToWorkspace("inventory") }
+                            .testTag("home_module_inventory")
+                    )
+                    QuickStatCard(
+                        title = "İstatistik",
+                        count = "Canlı",
+                        icon = Icons.Default.Analytics,
+                        color = ext.emeraldText,
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable { onNavigateToWorkspace("stats") }
+                            .testTag("home_module_stats")
+                    )
+                    QuickStatCard(
+                        title = "Gemini AI",
+                        count = "Asistan",
+                        icon = Icons.Default.AutoAwesome,
+                        color = ext.accentBlue,
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable { onNavigateToWorkspace("ai") }
+                            .testTag("home_module_ai")
+                    )
+                }
+            }
+        }
+
         // Team Tasks Section ("Görevler")
         item {
             Column(
@@ -294,30 +407,41 @@ fun HomeScreen(
                         )
                     }
 
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = ext.accentBlueContainer,
-                        modifier = Modifier
-                            .clickable { showAddTaskDialog = true }
-                            .testTag("add_task_button")
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        TextButton(
+                            onClick = { onNavigateToWorkspace("tasks") },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
                         ) {
-                            Icon(
-                                imageVector = Icons.Default.Add,
-                                contentDescription = "Görev Ekle",
-                                tint = ext.accentBlue,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Text(
-                                text = "Görev Ekle",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = ext.accentBlue
-                            )
+                            Text("Tümünü Yönet", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = ext.accentBlue)
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = ext.accentBlueContainer,
+                            modifier = Modifier
+                                .clickable { showAddTaskDialog = true }
+                                .testTag("add_task_button")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Add,
+                                    contentDescription = "Görev Ekle",
+                                    tint = ext.accentBlue,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = "Görev Ekle",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = ext.accentBlue
+                                )
+                            }
                         }
                     }
                 }

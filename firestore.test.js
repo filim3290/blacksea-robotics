@@ -1987,5 +1987,427 @@ test("User leaving BSR can reset own role/roles/isSuperAdmin to Takım Üyesi, c
   );
 });
 
+test("Okul Yöneticisi is team-scoped and cannot self-escalate or access other teams", async () => {
+  const created = new Date(Date.now() - 10000);
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("teams").doc("team_fatsa").set({
+      name: "Fatsa Robotik",
+      shortCode: "FATSA",
+      competition: "TEKNOFEST",
+      schoolName: "Fatsa Fen Lisesi",
+      city: "Ordu",
+      description: "Fatsa ekibi",
+      managerName: "Okul Yöneticisi",
+      managerContact: "okul@fatsa.edu",
+      founderId: "fatsa_school_mgr",
+      founderEmail: "okul@fatsa.edu",
+      status: "approved",
+      isMainTeam: false,
+      memberCount: 2,
+      createdAt: created,
+      updatedAt: created
+    });
+    await db.collection("teams").doc("team_unye").set({
+      name: "Ünye Robotik",
+      shortCode: "UNYE",
+      competition: "FRC",
+      schoolName: "Ünye Fen Lisesi",
+      city: "Ordu",
+      description: "Ünye ekibi",
+      managerName: "Ünye Kaptan",
+      managerContact: "unye@edu.tr",
+      founderId: "unye_mgr",
+      founderEmail: "unye@edu.tr",
+      status: "approved",
+      isMainTeam: false,
+      memberCount: 1,
+      createdAt: created,
+      updatedAt: created
+    });
+    await db.collection("team_memberships").doc("team_fatsa_fatsa_school_mgr").set({
+      teamId: "team_fatsa",
+      userId: "fatsa_school_mgr",
+      userName: "Müdür Yardımcısı",
+      userEmail: "okul@fatsa.edu",
+      subTeam: "Genel Yönetim",
+      role: "Okul Yöneticisi",
+      roles: ["Okul Yöneticisi"],
+      status: "active",
+      isTeamAdmin: true,
+      createdAt: created,
+      updatedAt: created
+    });
+    await db.collection("team_memberships").doc("team_unye_unye_mgr").set({
+      teamId: "team_unye",
+      userId: "unye_mgr",
+      userName: "Ünye Kaptan",
+      userEmail: "unye@edu.tr",
+      subTeam: "Genel Yönetim",
+      role: "Takım Kaptanı",
+      roles: ["Takım Kaptanı"],
+      status: "active",
+      isTeamAdmin: true,
+      createdAt: created,
+      updatedAt: created
+    });
+  });
+
+  const fatsaSchoolMgrDb = testEnv.authenticatedContext("fatsa_school_mgr", { email: "okul@fatsa.edu", email_verified: true }).firestore();
+  const studentDb = testEnv.authenticatedContext("fatsa_student", { email: "std@fatsa.edu", email_verified: true }).firestore();
+
+  // Student CANNOT self-assign Okul Yöneticisi on signup or membership request
+  await assertFails(
+    studentDb.collection("users").doc("fatsa_student").set({
+      userId: "fatsa_student",
+      displayName: "Öğrenci",
+      email: "std@fatsa.edu",
+      role: "Okul Yöneticisi",
+      roles: ["Okul Yöneticisi"],
+      isSuperAdmin: false,
+      isPlatformAdmin: false,
+      createdAt: created,
+      updatedAt: created
+    })
+  );
+  await assertFails(
+    studentDb.collection("team_memberships").doc("team_fatsa_fatsa_student").set({
+      teamId: "team_fatsa",
+      userId: "fatsa_student",
+      userName: "Öğrenci",
+      userEmail: "std@fatsa.edu",
+      subTeam: "Yazılım Ekibi",
+      role: "Okul Yöneticisi",
+      roles: ["Okul Yöneticisi"],
+      status: "pending",
+      isTeamAdmin: false,
+      createdAt: created,
+      updatedAt: created
+    })
+  );
+
+  // Okul Yöneticisi CAN approve/manage members inside own team (team_fatsa)
+  await assertSucceeds(
+    fatsaSchoolMgrDb.collection("team_memberships").doc("team_fatsa_fatsa_student").set({
+      teamId: "team_fatsa",
+      userId: "fatsa_student",
+      userName: "Öğrenci",
+      userEmail: "std@fatsa.edu",
+      subTeam: "Yazılım Ekibi",
+      role: "Yazılım Üyesi",
+      roles: ["Yazılım Üyesi"],
+      status: "active",
+      isTeamAdmin: false,
+      createdAt: new Date(Date.now() - 500),
+      updatedAt: new Date(Date.now() - 500)
+    })
+  );
+
+  // Okul Yöneticisi CANNOT read or manage team_unye memberships or gain platform admin
+  await assertFails(fatsaSchoolMgrDb.collection("team_memberships").doc("team_unye_unye_mgr").get());
+  await assertFails(
+    fatsaSchoolMgrDb.collection("team_memberships").doc("team_fatsa_fatsa_student").update({
+      role: "Yönetici",
+      roles: ["Yönetici"],
+      updatedAt: new Date(Date.now() - 300)
+    })
+  );
+});
+
+test("Strict cross-team isolation for Robot Lab, Enhanced Tasks/Comments, Calendar, Competitions, Inventory, and Reactions", async () => {
+  const created = new Date(Date.now() - 10000);
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("teams").doc("team_alpha").set({
+      name: "Alpha Robotics",
+      shortCode: "ALP",
+      competition: "FRC",
+      schoolName: "Okul A",
+      city: "Ordu",
+      description: "Alpha çalışma alanı",
+      managerName: "Alpha Kaptan",
+      managerContact: "alpha@edu.tr",
+      founderId: "alpha_mgr",
+      founderEmail: "alpha@edu.tr",
+      status: "approved",
+      isMainTeam: false,
+      memberCount: 2,
+      createdAt: created,
+      updatedAt: created
+    });
+    await db.collection("teams").doc("team_beta").set({
+      name: "Beta Robotics",
+      shortCode: "BETA",
+      competition: "TEKNOFEST",
+      schoolName: "Okul B",
+      city: "Samsun",
+      description: "Beta çalışma alanı",
+      managerName: "Beta Kaptan",
+      managerContact: "beta@edu.tr",
+      founderId: "beta_mgr",
+      founderEmail: "beta@edu.tr",
+      status: "approved",
+      isMainTeam: false,
+      memberCount: 1,
+      createdAt: created,
+      updatedAt: created
+    });
+    await db.collection("teams").doc("team_paused").set({
+      name: "Durdurulan Takım",
+      shortCode: "PAUSE",
+      competition: "VEX",
+      schoolName: "Okul C",
+      city: "Trabzon",
+      description: "Durdurulan alan",
+      managerName: "Paused Mgr",
+      managerContact: "p@edu.tr",
+      founderId: "paused_mgr",
+      founderEmail: "p@edu.tr",
+      status: "suspended",
+      isMainTeam: false,
+      memberCount: 1,
+      createdAt: created,
+      updatedAt: created
+    });
+    await db.collection("team_memberships").doc("team_alpha_alpha_mgr").set({
+      teamId: "team_alpha",
+      userId: "alpha_mgr",
+      userName: "Alpha Kaptan",
+      userEmail: "alpha@edu.tr",
+      subTeam: "Genel Yönetim",
+      role: "Takım Kaptanı",
+      roles: ["Takım Kaptanı"],
+      status: "active",
+      isTeamAdmin: true,
+      createdAt: created,
+      updatedAt: created
+    });
+    await db.collection("team_memberships").doc("team_alpha_alpha_dev").set({
+      teamId: "team_alpha",
+      userId: "alpha_dev",
+      userName: "Alpha Yazılımcı",
+      userEmail: "alphadev@edu.tr",
+      subTeam: "Yazılım Ekibi",
+      role: "Yazılım Sorumlusu",
+      roles: ["Yazılım Sorumlusu"],
+      status: "active",
+      isTeamAdmin: false,
+      createdAt: created,
+      updatedAt: created
+    });
+    await db.collection("team_memberships").doc("team_beta_beta_mgr").set({
+      teamId: "team_beta",
+      userId: "beta_mgr",
+      userName: "Beta Kaptan",
+      userEmail: "beta@edu.tr",
+      subTeam: "Genel Yönetim",
+      role: "Takım Kaptanı",
+      roles: ["Takım Kaptanı"],
+      status: "active",
+      isTeamAdmin: true,
+      createdAt: created,
+      updatedAt: created
+    });
+    await db.collection("team_memberships").doc("team_paused_paused_mgr").set({
+      teamId: "team_paused",
+      userId: "paused_mgr",
+      userName: "Paused Mgr",
+      userEmail: "p@edu.tr",
+      subTeam: "Genel Yönetim",
+      role: "Takım Kaptanı",
+      roles: ["Takım Kaptanı"],
+      status: "active",
+      isTeamAdmin: true,
+      createdAt: created,
+      updatedAt: created
+    });
+    await db.collection("teams").doc("team_alpha").collection("rooms").doc("general").collection("messages").doc("msg1").set({
+      roomId: "general",
+      teamId: "team_alpha",
+      senderId: "alpha_mgr",
+      senderName: "Alpha Kaptan",
+      senderTeam: "Genel Yönetim",
+      text: "Selam ekip!",
+      isPinned: false,
+      createdAt: created,
+      updatedAt: created
+    });
+  });
+
+  const alphaMgrDb = testEnv.authenticatedContext("alpha_mgr", { email: "alpha@edu.tr", email_verified: true }).firestore();
+  const alphaDevDb = testEnv.authenticatedContext("alpha_dev", { email: "alphadev@edu.tr", email_verified: true }).firestore();
+  const betaMgrDb = testEnv.authenticatedContext("beta_mgr", { email: "beta@edu.tr", email_verified: true }).firestore();
+  const founderDb = testEnv.authenticatedContext("founder_u", { email: "filim3290@gmail.com", email_verified: true }).firestore();
+  const pausedMgrDb = testEnv.authenticatedContext("paused_mgr", { email: "p@edu.tr", email_verified: true }).firestore();
+  const ts = new Date(Date.now() - 500);
+
+  // 1. Alpha creates Robot Project, Test Log, Task + Comment, Calendar Event, Competition, Inventory + Log
+  await assertSucceeds(
+    alphaDevDb.collection("teams").doc("team_alpha").collection("projects").doc("proj_1").set({
+      teamId: "team_alpha",
+      name: "Karadeniz Rover v2",
+      description: "Otonom saha robotu",
+      status: "in_progress",
+      createdById: "alpha_dev",
+      createdAt: ts,
+      updatedAt: ts
+    })
+  );
+  await assertSucceeds(
+    alphaDevDb.collection("teams").doc("team_alpha").collection("projects").doc("proj_1").collection("test_logs").doc("log_1").set({
+      teamId: "team_alpha",
+      projectId: "proj_1",
+      title: "Sürüş PID Testi #1",
+      authorId: "alpha_dev",
+      resultStatus: "Başarılı",
+      createdAt: ts
+    })
+  );
+  await assertSucceeds(
+    alphaMgrDb.collection("teams").doc("team_alpha").collection("tasks").doc("task_1").set({
+      teamId: "team_alpha",
+      title: "Swerve kalibrasyonu",
+      subTeam: "Yazılım Ekibi",
+      status: "in_review",
+      priority: "Acil",
+      assigneeIds: ["alpha_dev"],
+      assigneeNames: ["Alpha Yazılımcı"],
+      projectId: "proj_1",
+      projectName: "Karadeniz Rover v2",
+      createdById: "alpha_mgr",
+      createdByName: "Alpha Kaptan",
+      createdAt: ts,
+      updatedAt: ts
+    })
+  );
+  await assertSucceeds(
+    alphaDevDb.collection("teams").doc("team_alpha").collection("tasks").doc("task_1").collection("comments").doc("c_1").set({
+      teamId: "team_alpha",
+      taskId: "task_1",
+      authorId: "alpha_dev",
+      authorName: "Alpha Yazılımcı",
+      text: "Encoder ofsetleri doğrulandı.",
+      createdAt: ts
+    })
+  );
+  await assertSucceeds(
+    alphaDevDb.collection("teams").doc("team_alpha").collection("calendar_events").doc("ev_1").set({
+      teamId: "team_alpha",
+      title: "Sprint Toplantısı",
+      eventType: "meeting",
+      dateTimeMs: Date.now() + 86400000,
+      createdById: "alpha_dev",
+      createdAt: ts,
+      updatedAt: ts
+    })
+  );
+  await assertSucceeds(
+    alphaMgrDb.collection("teams").doc("team_alpha").collection("competitions").doc("comp_1").set({
+      teamId: "team_alpha",
+      name: "TEKNOFEST 2026",
+      prepStage: "in_prep",
+      participationStatus: "accepted",
+      createdById: "alpha_mgr",
+      createdAt: ts,
+      updatedAt: ts
+    })
+  );
+  await assertSucceeds(
+    alphaDevDb.collection("teams").doc("team_alpha").collection("inventory").doc("inv_1").set({
+      teamId: "team_alpha",
+      name: "NEO Brushless Motor",
+      quantity: 4,
+      loanedQuantity: 1,
+      minStockThreshold: 2,
+      createdById: "alpha_dev",
+      createdAt: ts,
+      updatedAt: ts
+    })
+  );
+  await assertSucceeds(
+    alphaDevDb.collection("teams").doc("team_alpha").collection("inventory_logs").doc("ilog_1").set({
+      teamId: "team_alpha",
+      itemId: "inv_1",
+      itemName: "NEO Brushless Motor",
+      actionType: "adjust",
+      resultingQuantity: 4,
+      actorUserId: "alpha_dev",
+      createdAt: ts
+    })
+  );
+
+  // 2. Inventory rejects negative quantities and forbids log updates
+  await assertFails(
+    alphaDevDb.collection("teams").doc("team_alpha").collection("inventory").doc("inv_neg").set({
+      teamId: "team_alpha",
+      name: "Bozuk Kayıt",
+      quantity: -1,
+      createdById: "alpha_dev",
+      createdAt: ts,
+      updatedAt: ts
+    })
+  );
+  await assertFails(
+    alphaMgrDb.collection("teams").doc("team_alpha").collection("inventory").doc("inv_1").update({
+      quantity: -2,
+      updatedAt: new Date(Date.now() - 100)
+    })
+  );
+  await assertFails(
+    alphaMgrDb.collection("teams").doc("team_alpha").collection("inventory_logs").doc("ilog_1").update({
+      resultingQuantity: 99
+    })
+  );
+
+  // 3. Message reactions allowed for active team member, while text tampering by non-sender fails
+  await assertSucceeds(
+    alphaDevDb.collection("teams").doc("team_alpha").collection("rooms").doc("general").collection("messages").doc("msg1").update({
+      reactions: { "🚀": ["alpha_dev"] },
+      updatedAt: new Date(Date.now() - 100)
+    })
+  );
+  await assertFails(
+    alphaDevDb.collection("teams").doc("team_alpha").collection("rooms").doc("general").collection("messages").doc("msg1").update({
+      text: "Değiştirilmiş metin",
+      updatedAt: new Date(Date.now() - 100)
+    })
+  );
+
+  // 4. Cross-team isolation: Beta manager AND Platform Founder (non-member) CANNOT read or write Alpha's private collections
+  for (const attackerDb of [betaMgrDb, founderDb]) {
+    await assertFails(attackerDb.collection("teams").doc("team_alpha").collection("projects").doc("proj_1").get());
+    await assertFails(attackerDb.collection("teams").doc("team_alpha").collection("projects").doc("proj_1").collection("test_logs").doc("log_1").get());
+    await assertFails(attackerDb.collection("teams").doc("team_alpha").collection("tasks").doc("task_1").get());
+    await assertFails(attackerDb.collection("teams").doc("team_alpha").collection("tasks").doc("task_1").collection("comments").doc("c_1").get());
+    await assertFails(attackerDb.collection("teams").doc("team_alpha").collection("calendar_events").doc("ev_1").get());
+    await assertFails(attackerDb.collection("teams").doc("team_alpha").collection("competitions").doc("comp_1").get());
+    await assertFails(attackerDb.collection("teams").doc("team_alpha").collection("inventory").doc("inv_1").get());
+    await assertFails(attackerDb.collection("teams").doc("team_alpha").collection("inventory_logs").doc("ilog_1").get());
+  }
+
+  // 5. Suspended team blocks writes to new modules even by its own manager
+  await assertFails(
+    pausedMgrDb.collection("teams").doc("team_paused").collection("projects").doc("p_blk").set({
+      teamId: "team_paused",
+      name: "Engelli Proje",
+      status: "planning",
+      createdById: "paused_mgr",
+      createdAt: ts,
+      updatedAt: ts
+    })
+  );
+  await assertFails(
+    pausedMgrDb.collection("teams").doc("team_paused").collection("inventory").doc("i_blk").set({
+      teamId: "team_paused",
+      name: "Engelli Parça",
+      quantity: 1,
+      createdById: "paused_mgr",
+      createdAt: ts,
+      updatedAt: ts
+    })
+  );
+});
+
+
 
 
