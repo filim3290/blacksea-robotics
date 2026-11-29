@@ -2408,6 +2408,58 @@ test("Strict cross-team isolation for Robot Lab, Enhanced Tasks/Comments, Calend
   );
 });
 
+test("FCM tokens are strictly scoped to token owner and reject cross-user spoofing", async () => {
+  const user1Db = testEnv.authenticatedContext("fcm_u1", { email: "u1@test.com", email_verified: true }).firestore();
+  const user2Db = testEnv.authenticatedContext("fcm_u2", { email: "u2@test.com", email_verified: true }).firestore();
 
+  const validToken = "dK9x_fake_fcm_token_payload_1234567890_abcdef";
+  await assertSucceeds(
+    user1Db.collection("users").doc("fcm_u1").collection("fcm_tokens").doc("dev_android_1").set({
+      token: validToken,
+      userId: "fcm_u1",
+      platform: "android",
+      appVersionName: "1.0.12",
+      appVersionCode: 13,
+      updatedAt: new Date(Date.now() - 500)
+    })
+  );
+  await assertSucceeds(
+    user1Db.collection("users").doc("fcm_u1").collection("fcm_tokens").doc("dev_android_1").get()
+  );
 
+  // Another user cannot read, write, or delete user1's FCM tokens
+  await assertFails(
+    user2Db.collection("users").doc("fcm_u1").collection("fcm_tokens").doc("dev_android_1").get()
+  );
+  await assertFails(
+    user2Db.collection("users").doc("fcm_u1").collection("fcm_tokens").doc("dev_android_2").set({
+      token: validToken,
+      userId: "fcm_u1",
+      platform: "android"
+    })
+  );
+  await assertFails(
+    user2Db.collection("users").doc("fcm_u1").collection("fcm_tokens").doc("dev_android_1").delete()
+  );
 
+  // Spoofed userId or invalid platform fails
+  await assertFails(
+    user1Db.collection("users").doc("fcm_u1").collection("fcm_tokens").doc("dev_bad").set({
+      token: validToken,
+      userId: "fcm_u2",
+      platform: "android"
+    })
+  );
+  await assertFails(
+    user1Db.collection("users").doc("fcm_u1").collection("fcm_tokens").doc("dev_short").set({
+      token: "too_short",
+      userId: "fcm_u1",
+      platform: "android"
+    })
+  );
+
+  // Owner can clean up own token on logout
+  await assertSucceeds(
+    user1Db.collection("users").doc("fcm_u1").collection("fcm_tokens").doc("dev_android_1").delete()
+  );
+});

@@ -1,7 +1,11 @@
 package com.example.ui.screens
 
+import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -28,8 +32,11 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AddPhotoAlternate
+import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
@@ -38,6 +45,7 @@ import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.PrecisionManufacturing
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.Science
+import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -63,6 +71,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -71,6 +80,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
@@ -80,17 +90,25 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import coil.compose.AsyncImage
+import com.example.data.BlackseaRepository
 import com.example.data.WorkspaceRepository
 import com.example.model.PLATFORM_MAIN_TEAM_ID
+import com.example.model.RobotLabAttachment
 import com.example.model.RobotMilestone
 import com.example.model.RobotProject
 import com.example.model.RobotProjectStatus
 import com.example.model.RobotTestLog
+import com.example.model.SharedProjectFile
 import com.example.model.TeamInfo
 import com.example.model.TeamMembership
 import com.example.model.TeamTask
 import com.example.model.UserProfile
 import com.example.ui.components.CodeSnippetViewer
+import com.example.ui.components.FileUploadProgressDialog
+import com.example.ui.components.InAppFileViewerDialog
+import com.example.ui.components.SharedFileCard
+import com.example.ui.components.resolveMediaImageModel
 import com.example.ui.theme.blackseaColors
 import com.example.util.sanitizeUserErrorMessage
 import kotlinx.coroutines.CancellationException
@@ -258,6 +276,21 @@ fun RobotLabScreen(
                                         )
                                     }
 
+                                    if (proj.coverImageUrl.isNotBlank()) {
+                                        val coverModel = remember(proj.coverImageUrl) { resolveMediaImageModel(proj.coverImageUrl) }
+                                        if (coverModel != null) {
+                                            AsyncImage(
+                                                model = coverModel,
+                                                contentDescription = "${proj.name} kapak görseli",
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .height(120.dp)
+                                                    .clip(RoundedCornerShape(12.dp))
+                                            )
+                                        }
+                                    }
+
                                     Text(
                                         text = proj.name,
                                         fontSize = 16.sp,
@@ -332,10 +365,13 @@ fun RobotLabScreen(
     }
 
     if (showProjectForm) {
+        val storagePrefix = if (teamId == PLATFORM_MAIN_TEAM_ID) "" else "teams/$teamId/"
         RobotProjectFormDialog(
             existing = editingProject,
             members = members.filter { it.isActive() },
             defaultLeadName = actorName,
+            baseRepo = workspaceRepo.baseRepo,
+            storagePrefix = storagePrefix,
             onDismiss = { showProjectForm = false },
             onSave = { updatedProj ->
                 scope.launch {
@@ -396,6 +432,47 @@ private fun RobotProjectDetailView(
     var newComponent by remember { mutableStateOf("") }
     var newBug by remember { mutableStateOf("") }
     var newMilestoneTitle by remember { mutableStateOf("") }
+    var previewFile by remember { mutableStateOf<SharedProjectFile?>(null) }
+
+    val storagePrefix = if (teamId == PLATFORM_MAIN_TEAM_ID) "" else "teams/$teamId/"
+    var targetAttachmentSection by remember { mutableStateOf("mechanical") }
+    var pickedLabUri by remember { mutableStateOf<Uri?>(null) }
+    var pickedLabName by remember { mutableStateOf("") }
+    var pickedLabSizeFormatted by remember { mutableStateOf("") }
+    var pickedLabType by remember { mutableStateOf("doc") }
+    var showLabUploadDialog by remember { mutableStateOf(false) }
+    var isUploadingLabFile by remember { mutableStateOf(false) }
+    var labUploadProgress by remember { mutableIntStateOf(0) }
+    var labUploadError by remember { mutableStateOf<String?>(null) }
+
+    fun handlePickedLabUri(uri: Uri) {
+        pickedLabUri = uri
+        val (name, size) = workspaceRepo.baseRepo.queryFileMetadata(context, uri)
+        val mime = try { context.contentResolver.getType(uri) } catch (_: Exception) { null }
+        pickedLabName = name
+        pickedLabType = workspaceRepo.baseRepo.detectFileType(name, mime)
+        pickedLabSizeFormatted = SharedProjectFile(fileSize = size).getFormattedSize().ifBlank { "$size B" }
+        labUploadError = if (size > 100L * 1024L * 1024L) {
+            "Dosya boyutu 100 MB sınırını aşıyor."
+        } else {
+            null
+        }
+        labUploadProgress = 0
+        isUploadingLabFile = false
+        showLabUploadDialog = true
+    }
+
+    val labMediaLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri: Uri? ->
+        if (uri != null) handlePickedLabUri(uri)
+    }
+
+    val labFileLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent()
+    ) { uri: Uri? ->
+        if (uri != null) handlePickedLabUri(uri)
+    }
 
     val canModify = isManager || (currentUid.isNotBlank() && project.createdById == currentUid)
     val progress = project.computeProgressPercent(linkedTasks)
@@ -539,6 +616,30 @@ private fun RobotProjectDetailView(
                             }
                         }
                     }
+                    item {
+                        ProjectTabAttachmentsCard(
+                            title = "Mekanik CAD / Teknik Dosyalar",
+                            sectionKey = "mechanical",
+                            attachments = project.attachments.filter { it.tabSection.ifBlank { "mechanical" } == "mechanical" },
+                            teamId = teamId,
+                            currentUid = currentUid,
+                            isManager = isManager,
+                            onPickMedia = {
+                                targetAttachmentSection = "mechanical"
+                                labMediaLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
+                            },
+                            onPickFile = {
+                                targetAttachmentSection = "mechanical"
+                                labFileLauncher.launch("*/*")
+                            },
+                            onOpenAttachment = { previewFile = it },
+                            onDeleteAttachment = { att ->
+                                scope.launch {
+                                    workspaceRepo.removeProjectAttachment(teamId, project, att, actorName)
+                                }
+                            }
+                        )
+                    }
                 }
 
                 1 -> {
@@ -597,6 +698,30 @@ private fun RobotProjectDetailView(
                                 Text(project.electronicTestNotes, fontSize = 12.sp, color = ext.textSecondary)
                             }
                         }
+                    }
+                    item {
+                        ProjectTabAttachmentsCard(
+                            title = "Elektronik Şema / PCB & Veri Sayfaları",
+                            sectionKey = "electronic",
+                            attachments = project.attachments.filter { it.tabSection == "electronic" },
+                            teamId = teamId,
+                            currentUid = currentUid,
+                            isManager = isManager,
+                            onPickMedia = {
+                                targetAttachmentSection = "electronic"
+                                labMediaLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
+                            },
+                            onPickFile = {
+                                targetAttachmentSection = "electronic"
+                                labFileLauncher.launch("*/*")
+                            },
+                            onOpenAttachment = { previewFile = it },
+                            onDeleteAttachment = { att ->
+                                scope.launch {
+                                    workspaceRepo.removeProjectAttachment(teamId, project, att, actorName)
+                                }
+                            }
+                        )
                     }
                 }
 
@@ -691,6 +816,30 @@ private fun RobotProjectDetailView(
                                 ) { Text("Ekle", fontSize = 12.sp) }
                             }
                         }
+                    }
+                    item {
+                        ProjectTabAttachmentsCard(
+                            title = "Yazılım Kod / Konfigürasyon Dosyaları",
+                            sectionKey = "software",
+                            attachments = project.attachments.filter { it.tabSection == "software" },
+                            teamId = teamId,
+                            currentUid = currentUid,
+                            isManager = isManager,
+                            onPickMedia = {
+                                targetAttachmentSection = "software"
+                                labMediaLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
+                            },
+                            onPickFile = {
+                                targetAttachmentSection = "software"
+                                labFileLauncher.launch("*/*")
+                            },
+                            onOpenAttachment = { previewFile = it },
+                            onDeleteAttachment = { att ->
+                                scope.launch {
+                                    workspaceRepo.removeProjectAttachment(teamId, project, att, actorName)
+                                }
+                            }
+                        )
                     }
                 }
 
@@ -836,6 +985,28 @@ private fun RobotProjectDetailView(
                                 if (log.solutionApplied.isNotBlank()) {
                                     Text("Çözüm: ${log.solutionApplied}", fontSize = 11.sp, color = ext.emeraldText)
                                 }
+                                if (log.mediaUrl.isNotBlank() || log.mediaStoragePath.isNotBlank()) {
+                                    val logFile = remember(log) {
+                                        SharedProjectFile(
+                                            id = "log_${log.id}",
+                                            teamId = teamId,
+                                            uploadedById = log.authorId,
+                                            uploadedByName = log.authorName,
+                                            uploadedByTeam = log.subsystem,
+                                            fileName = log.mediaName.ifBlank { "${log.title} Medyası" },
+                                            fileType = log.mediaType.ifBlank { "image" },
+                                            fileSize = log.mediaSize,
+                                            downloadUrl = log.mediaUrl,
+                                            storagePath = log.mediaStoragePath
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    SharedFileCard(
+                                        file = logFile,
+                                        onOpenFile = { previewFile = it },
+                                        onDownloadFile = { previewFile = it }
+                                    )
+                                }
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -870,10 +1041,73 @@ private fun RobotProjectDetailView(
         }
     }
 
+    if (showLabUploadDialog && pickedLabUri != null) {
+        FileUploadProgressDialog(
+            fileName = pickedLabName,
+            fileSizeFormatted = pickedLabSizeFormatted,
+            fileType = pickedLabType,
+            previewUri = pickedLabUri,
+            isUploading = isUploadingLabFile,
+            uploadProgress = labUploadProgress,
+            errorMessage = labUploadError,
+            onCancel = {
+                showLabUploadDialog = false
+                pickedLabUri = null
+            },
+            onConfirmUpload = {
+                val uri = pickedLabUri ?: return@FileUploadProgressDialog
+                scope.launch {
+                    isUploadingLabFile = true
+                    labUploadError = null
+                    try {
+                        val res = workspaceRepo.baseRepo.uploadFile(
+                            context = context,
+                            uri = uri,
+                            folder = "${storagePrefix}robot_lab/$targetAttachmentSection",
+                            onProgress = { prog -> labUploadProgress = prog }
+                        )
+                        val addRes = workspaceRepo.addProjectAttachment(
+                            teamId = teamId,
+                            project = project,
+                            attachment = RobotLabAttachment(
+                                id = "att_${System.currentTimeMillis()}",
+                                name = res.fileName,
+                                url = res.downloadUrl,
+                                fileType = res.fileType,
+                                fileSize = res.fileSize,
+                                storagePath = res.remoteStoragePath.ifBlank { res.storagePath },
+                                tabSection = targetAttachmentSection,
+                                uploadedById = currentUid,
+                                uploadedByName = actorName
+                            ),
+                            actorName = actorName
+                        )
+                        isUploadingLabFile = false
+                        if (addRes.isSuccess) {
+                            showLabUploadDialog = false
+                            pickedLabUri = null
+                            Toast.makeText(context, "Dosya projeye eklendi!", Toast.LENGTH_SHORT).show()
+                        } else {
+                            labUploadError = sanitizeUserErrorMessage(addRes.exceptionOrNull(), "Kayıt eklenemedi.")
+                        }
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (e: Exception) {
+                        isUploadingLabFile = false
+                        labUploadError = sanitizeUserErrorMessage(e, "Dosya yüklenemedi.")
+                    }
+                }
+            },
+            onRetry = { labUploadError = null }
+        )
+    }
+
     if (showAddTestLogDialog) {
         AddTestLogDialog(
+            baseRepo = workspaceRepo.baseRepo,
+            storagePrefix = storagePrefix,
             onDismiss = { showAddTestLogDialog = false },
-            onSave = { title, subsystem, result, notes, issues, solution ->
+            onSave = { title, subsystem, result, notes, issues, solution, mediaUrl, mediaType, mediaName, mediaStoragePath, mediaSize ->
                 scope.launch {
                     val res = workspaceRepo.addProjectTestLog(
                         teamId = teamId,
@@ -886,6 +1120,11 @@ private fun RobotProjectDetailView(
                             testNotes = notes,
                             issuesFound = issues,
                             solutionApplied = solution,
+                            mediaUrl = mediaUrl,
+                            mediaType = mediaType,
+                            mediaName = mediaName,
+                            mediaStoragePath = mediaStoragePath,
+                            mediaSize = mediaSize,
                             authorName = actorName
                         )
                     )
@@ -925,6 +1164,95 @@ private fun RobotProjectDetailView(
             dismissButton = { TextButton(onClick = { confirmDeleteProject = false }) { Text("Vazgeç") } }
         )
     }
+
+    if (previewFile != null) {
+        InAppFileViewerDialog(
+            file = previewFile!!,
+            onDismiss = { previewFile = null }
+        )
+    }
+}
+
+@Composable
+private fun ProjectTabAttachmentsCard(
+    title: String,
+    sectionKey: String,
+    attachments: List<RobotLabAttachment>,
+    teamId: String,
+    currentUid: String,
+    isManager: Boolean,
+    onPickMedia: () -> Unit,
+    onPickFile: () -> Unit,
+    onOpenAttachment: (SharedProjectFile) -> Unit,
+    onDeleteAttachment: (RobotLabAttachment) -> Unit
+) {
+    val ext = MaterialTheme.blackseaColors
+    LabSectionCard(title = "$title (${attachments.size})") {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            OutlinedButton(
+                onClick = onPickMedia,
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 48.dp)
+                    .testTag("lab_pick_media_$sectionKey"),
+                shape = RoundedCornerShape(10.dp)
+            ) {
+                Icon(Icons.Default.AddPhotoAlternate, contentDescription = "Görsel veya Video Seç", modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Foto / Video", fontSize = 12.sp)
+            }
+            OutlinedButton(
+                onClick = onPickFile,
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 48.dp)
+                    .testTag("lab_pick_file_$sectionKey"),
+                shape = RoundedCornerShape(10.dp)
+            ) {
+                Icon(Icons.Default.UploadFile, contentDescription = "Cihazdan Dosya Seç", modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Dosya Seç", fontSize = 12.sp)
+            }
+        }
+        if (attachments.isEmpty()) {
+            Text(
+                text = "Bu sekmeye henüz teknik dosya, CAD, şema veya medya yüklenmedi.",
+                fontSize = 12.sp,
+                color = ext.textMuted,
+                modifier = Modifier.padding(top = 4.dp)
+            )
+        } else {
+            Spacer(modifier = Modifier.height(6.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                attachments.forEach { att ->
+                    val sharedFile = remember(att) {
+                        SharedProjectFile(
+                            id = att.id,
+                            teamId = teamId,
+                            uploadedById = att.uploadedById,
+                            uploadedByName = att.uploadedByName,
+                            uploadedByTeam = sectionKey,
+                            fileName = att.name.ifBlank { "Proje Dosyası" },
+                            fileType = att.fileType.ifBlank { "doc" },
+                            fileSize = att.fileSize,
+                            downloadUrl = att.url,
+                            storagePath = att.storagePath
+                        )
+                    }
+                    SharedFileCard(
+                        file = sharedFile,
+                        onOpenFile = onOpenAttachment,
+                        onDownloadFile = onOpenAttachment,
+                        canDelete = isManager || (currentUid.isNotBlank() && att.uploadedById == currentUid),
+                        onDelete = { onDeleteAttachment(att) }
+                    )
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -952,12 +1280,19 @@ private fun RobotProjectFormDialog(
     existing: RobotProject?,
     members: List<TeamMembership>,
     defaultLeadName: String,
+    baseRepo: BlackseaRepository,
+    storagePrefix: String,
     onDismiss: () -> Unit,
     onSave: (RobotProject) -> Unit
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val ext = MaterialTheme.blackseaColors
     var name by remember { mutableStateOf(existing?.name.orEmpty()) }
     var description by remember { mutableStateOf(existing?.description.orEmpty()) }
+    var coverImageUrl by remember { mutableStateOf(existing?.coverImageUrl.orEmpty()) }
+    var coverImageStoragePath by remember { mutableStateOf(existing?.coverImageStoragePath.orEmpty()) }
+    var isUploadingCover by remember { mutableStateOf(false) }
     var season by remember { mutableStateOf(existing?.season?.ifBlank { "2026" } ?: "2026") }
     var category by remember { mutableStateOf(existing?.category?.ifBlank { "FRC / TEKNOFEST" } ?: "FRC / TEKNOFEST") }
     var status by remember { mutableStateOf(RobotProjectStatus.normalize(existing?.status)) }
@@ -972,8 +1307,34 @@ private fun RobotProjectFormDialog(
     var softwareCodeSnippet by remember { mutableStateOf(existing?.softwareCodeSnippet.orEmpty()) }
     var isSaving by remember { mutableStateOf(false) }
 
+    val coverPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            scope.launch {
+                isUploadingCover = true
+                try {
+                    val res = baseRepo.uploadFile(
+                        context = context,
+                        uri = uri,
+                        folder = "${storagePrefix}robot_lab/covers"
+                    )
+                    coverImageUrl = res.downloadUrl
+                    coverImageStoragePath = res.remoteStoragePath.ifBlank { res.storagePath }
+                    Toast.makeText(context, "Kapak görseli yüklendi.", Toast.LENGTH_SHORT).show()
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (e: Exception) {
+                    Toast.makeText(context, sanitizeUserErrorMessage(e, "Kapak görseli yüklenemedi."), Toast.LENGTH_SHORT).show()
+                } finally {
+                    isUploadingCover = false
+                }
+            }
+        }
+    }
+
     Dialog(
-        onDismissRequest = { if (!isSaving) onDismiss() },
+        onDismissRequest = { if (!isSaving && !isUploadingCover) onDismiss() },
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
         Surface(
@@ -991,6 +1352,63 @@ private fun RobotProjectFormDialog(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(if (existing == null) "Yeni Robot Projesi" else "Projeyi Düzenle", fontSize = 18.sp, fontWeight = FontWeight.Bold)
+
+                Text("Robot Kapak Fotoğrafı", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = ext.textSecondary)
+                if (coverImageUrl.isNotBlank()) {
+                    val coverModel = remember(coverImageUrl) { resolveMediaImageModel(coverImageUrl) }
+                    if (coverModel != null) {
+                        AsyncImage(
+                            model = coverModel,
+                            contentDescription = "Proje Kapak Görseli",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(130.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                        )
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            coverPickerLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            )
+                        },
+                        enabled = !isUploadingCover && !isSaving,
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("robot_project_pick_cover_btn"),
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        if (isUploadingCover) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Yükleniyor...", fontSize = 12.sp)
+                        } else {
+                            Icon(Icons.Default.AddPhotoAlternate, contentDescription = "Kapak Görseli Seç", modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(if (coverImageUrl.isBlank()) "Galeriden Kapak Seç" else "Görseli Değiştir", fontSize = 12.sp)
+                        }
+                    }
+                    if (coverImageUrl.isNotBlank()) {
+                        TextButton(
+                            onClick = {
+                                coverImageUrl = ""
+                                coverImageStoragePath = ""
+                            },
+                            enabled = !isUploadingCover && !isSaving,
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        ) {
+                            Text("Kaldır", color = ext.dangerText, fontSize = 12.sp)
+                        }
+                    }
+                }
 
                 OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Robot / Proje Adı *") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(value = description, onValueChange = { description = it }, label = { Text("Genel Açıklama") }, minLines = 2, maxLines = 3, modifier = Modifier.fillMaxWidth())
@@ -1038,7 +1456,7 @@ private fun RobotProjectFormDialog(
                 OutlinedTextField(value = softwareCodeSnippet, onValueChange = { softwareCodeSnippet = it }, label = { Text("Örnek Kod Parçası (İsteğe Bağlı)") }, minLines = 2, maxLines = 4, modifier = Modifier.fillMaxWidth())
 
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    TextButton(onClick = onDismiss, enabled = !isSaving) { Text("İptal") }
+                    TextButton(onClick = onDismiss, enabled = !isSaving && !isUploadingCover) { Text("İptal") }
                     Spacer(modifier = Modifier.width(8.dp))
                     Button(
                         onClick = {
@@ -1049,6 +1467,8 @@ private fun RobotProjectFormDialog(
                                 base.copy(
                                     name = name.trim(),
                                     description = description.trim(),
+                                    coverImageUrl = coverImageUrl.trim(),
+                                    coverImageStoragePath = coverImageStoragePath.trim(),
                                     season = season.trim(),
                                     category = category.trim(),
                                     status = status,
@@ -1064,7 +1484,7 @@ private fun RobotProjectFormDialog(
                                 )
                             )
                         },
-                        enabled = !isSaving && name.trim().length >= 2,
+                        enabled = !isSaving && !isUploadingCover && name.trim().length >= 2,
                         colors = ButtonDefaults.buttonColors(containerColor = ext.accentBlueSolid, contentColor = Color.White)
                     ) {
                         if (isSaving) CircularProgressIndicator(modifier = Modifier.size(16.dp), color = Color.White, strokeWidth = 2.dp)
@@ -1079,15 +1499,75 @@ private fun RobotProjectFormDialog(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun AddTestLogDialog(
+    baseRepo: BlackseaRepository,
+    storagePrefix: String,
     onDismiss: () -> Unit,
-    onSave: (title: String, subsystem: String, resultStatus: String, notes: String, issues: String, solution: String) -> Unit
+    onSave: (
+        title: String,
+        subsystem: String,
+        resultStatus: String,
+        notes: String,
+        issues: String,
+        solution: String,
+        mediaUrl: String,
+        mediaType: String,
+        mediaName: String,
+        mediaStoragePath: String,
+        mediaSize: Long
+    ) -> Unit
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val ext = MaterialTheme.blackseaColors
     var title by remember { mutableStateOf("") }
     var subsystem by remember { mutableStateOf("Genel") }
     var resultStatus by remember { mutableStateOf("Başarılı") }
     var notes by remember { mutableStateOf("") }
     var issues by remember { mutableStateOf("") }
     var solution by remember { mutableStateOf("") }
+    var mediaUrl by remember { mutableStateOf("") }
+    var mediaType by remember { mutableStateOf("") }
+    var mediaName by remember { mutableStateOf("") }
+    var mediaStoragePath by remember { mutableStateOf("") }
+    var mediaSize by remember { mutableLongStateOf(0L) }
+
+    var pickedUri by remember { mutableStateOf<Uri?>(null) }
+    var pickedName by remember { mutableStateOf("") }
+    var pickedType by remember { mutableStateOf("image") }
+    var pickedSizeFormatted by remember { mutableStateOf("") }
+    var showUploadModal by remember { mutableStateOf(false) }
+    var isUploading by remember { mutableStateOf(false) }
+    var uploadProgress by remember { mutableIntStateOf(0) }
+    var uploadErrorMessage by remember { mutableStateOf<String?>(null) }
+
+    fun handlePickedUri(uri: Uri) {
+        pickedUri = uri
+        val (fName, fSize) = baseRepo.queryFileMetadata(context, uri)
+        val mime = try { context.contentResolver.getType(uri) } catch (_: Exception) { null }
+        pickedName = fName
+        pickedType = baseRepo.detectFileType(fName, mime)
+        pickedSizeFormatted = SharedProjectFile(fileSize = fSize).getFormattedSize().ifBlank { "$fSize B" }
+        uploadErrorMessage = if (fSize > 100L * 1024L * 1024L) {
+            "Dosya boyutu 100 MB sınırını aşıyor."
+        } else {
+            null
+        }
+        uploadProgress = 0
+        isUploading = false
+        showUploadModal = true
+    }
+
+    val testMediaLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri: Uri? ->
+        if (uri != null) handlePickedUri(uri)
+    }
+
+    val testFileLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent()
+    ) { uri: Uri? ->
+        if (uri != null) handlePickedUri(uri)
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1110,14 +1590,131 @@ private fun AddTestLogDialog(
                 OutlinedTextField(value = notes, onValueChange = { notes = it }, label = { Text("Test Notları") }, minLines = 2, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(value = issues, onValueChange = { issues = it }, label = { Text("Bulunan Sorun (İsteğe Bağlı)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(value = solution, onValueChange = { solution = it }, label = { Text("Uygulanan Çözüm (İsteğe Bağlı)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+
+                Text("Test Medyası / Log Dosyası (İsteğe Bağlı)", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = { testMediaLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) },
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("testlog_pick_media_btn"),
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Icon(Icons.Default.AddPhotoAlternate, contentDescription = "Test Fotoğrafı veya Videosu Seç", modifier = Modifier.size(15.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Foto/Video", fontSize = 11.sp)
+                    }
+                    OutlinedButton(
+                        onClick = { testFileLauncher.launch("*/*") },
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("testlog_pick_file_btn"),
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Icon(Icons.Default.UploadFile, contentDescription = "Test Log Dosyası Seç", modifier = Modifier.size(15.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Log/Dosya", fontSize = 11.sp)
+                    }
+                }
+
+                if (mediaUrl.isNotBlank() || mediaStoragePath.isNotBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = ext.accentBlueContainer.copy(alpha = 0.55f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Default.AttachFile, contentDescription = null, tint = ext.accentBlue, modifier = Modifier.size(15.dp))
+                                Text(mediaName.ifBlank { "Test Medyası" }, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            IconButton(
+                                onClick = {
+                                    mediaUrl = ""
+                                    mediaType = ""
+                                    mediaName = ""
+                                    mediaStoragePath = ""
+                                    mediaSize = 0L
+                                },
+                                modifier = Modifier.size(48.dp)
+                            ) {
+                                Icon(Icons.Default.Close, contentDescription = "Medyayı Kaldır", tint = ext.dangerText, modifier = Modifier.size(16.dp))
+                            }
+                        }
+                    }
+                }
             }
         },
         confirmButton = {
             Button(
-                onClick = { onSave(title.trim(), subsystem, resultStatus, notes.trim(), issues.trim(), solution.trim()) },
+                onClick = {
+                    onSave(
+                        title.trim(),
+                        subsystem,
+                        resultStatus,
+                        notes.trim(),
+                        issues.trim(),
+                        solution.trim(),
+                        mediaUrl.trim(),
+                        mediaType.trim(),
+                        mediaName.trim(),
+                        mediaStoragePath.trim(),
+                        mediaSize
+                    )
+                },
                 enabled = title.trim().length >= 2
             ) { Text("Kaydet") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("İptal") } }
     )
+
+    if (showUploadModal && pickedUri != null) {
+        FileUploadProgressDialog(
+            fileName = pickedName,
+            fileSizeFormatted = pickedSizeFormatted,
+            fileType = pickedType,
+            previewUri = pickedUri,
+            isUploading = isUploading,
+            uploadProgress = uploadProgress,
+            errorMessage = uploadErrorMessage,
+            onCancel = {
+                showUploadModal = false
+                pickedUri = null
+            },
+            onConfirmUpload = {
+                val uri = pickedUri ?: return@FileUploadProgressDialog
+                scope.launch {
+                    isUploading = true
+                    uploadErrorMessage = null
+                    try {
+                        val res = baseRepo.uploadFile(
+                            context = context,
+                            uri = uri,
+                            folder = "${storagePrefix}robot_lab/test_logs",
+                            onProgress = { prog -> uploadProgress = prog }
+                        )
+                        mediaUrl = res.downloadUrl
+                        mediaType = res.fileType
+                        mediaName = res.fileName
+                        mediaStoragePath = res.remoteStoragePath.ifBlank { res.storagePath }
+                        mediaSize = res.fileSize
+                        isUploading = false
+                        showUploadModal = false
+                        pickedUri = null
+                        Toast.makeText(context, "Test dosyası yüklendi.", Toast.LENGTH_SHORT).show()
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (e: Exception) {
+                        isUploading = false
+                        uploadErrorMessage = sanitizeUserErrorMessage(e, "Dosya yüklenemedi.")
+                    }
+                }
+            },
+            onRetry = { uploadErrorMessage = null }
+        )
+    }
 }

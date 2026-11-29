@@ -1,6 +1,10 @@
 package com.example.ui.screens
 
+import android.net.Uri
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -14,6 +18,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -26,6 +31,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
@@ -76,6 +82,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
+import com.example.data.BlackseaRepository
 import com.example.data.WorkspaceRepository
 import com.example.model.InventoryCategory
 import com.example.model.InventoryItem
@@ -83,6 +90,7 @@ import com.example.model.PLATFORM_MAIN_TEAM_ID
 import com.example.model.TeamInfo
 import com.example.model.TeamMembership
 import com.example.model.UserProfile
+import com.example.ui.components.resolveMediaImageModel
 import com.example.ui.theme.blackseaColors
 import com.example.util.sanitizeUserErrorMessage
 import kotlinx.coroutines.CancellationException
@@ -263,14 +271,17 @@ fun InventoryScreen(
                                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                                     ) {
                                         if (item.photoUrl.isNotBlank()) {
-                                            AsyncImage(
-                                                model = item.photoUrl,
-                                                contentDescription = item.name,
-                                                contentScale = ContentScale.Crop,
-                                                modifier = Modifier
-                                                    .size(52.dp)
-                                                    .clip(RoundedCornerShape(10.dp))
-                                            )
+                                            val photoModel = remember(item.photoUrl) { resolveMediaImageModel(item.photoUrl) }
+                                            if (photoModel != null) {
+                                                AsyncImage(
+                                                    model = photoModel,
+                                                    contentDescription = item.name,
+                                                    contentScale = ContentScale.Crop,
+                                                    modifier = Modifier
+                                                        .size(52.dp)
+                                                        .clip(RoundedCornerShape(10.dp))
+                                                )
+                                            }
                                         }
                                         Column(modifier = Modifier.weight(1f)) {
                                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -463,9 +474,12 @@ fun InventoryScreen(
     }
 
     if (showItemForm) {
+        val storagePrefix = if (teamId == PLATFORM_MAIN_TEAM_ID) "" else "teams/$teamId/"
         InventoryItemFormDialog(
             existing = editingItem,
             actorName = actorName,
+            baseRepo = workspaceRepo.baseRepo,
+            storagePrefix = storagePrefix,
             onDismiss = { showItemForm = false },
             onSave = { item ->
                 scope.launch {
@@ -547,9 +561,13 @@ private fun InventoryMiniMetric(
 private fun InventoryItemFormDialog(
     existing: InventoryItem?,
     actorName: String,
+    baseRepo: BlackseaRepository,
+    storagePrefix: String,
     onDismiss: () -> Unit,
     onSave: (InventoryItem) -> Unit
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val ext = MaterialTheme.blackseaColors
     var name by remember { mutableStateOf(existing?.name.orEmpty()) }
     var category by remember { mutableStateOf(existing?.category?.ifBlank { "Elektronik" } ?: "Elektronik") }
@@ -559,9 +577,37 @@ private fun InventoryItemFormDialog(
     var storageLocation by remember { mutableStateOf(existing?.storageLocation.orEmpty()) }
     var thresholdText by remember { mutableStateOf((existing?.minStockThreshold ?: 2L).toString()) }
     var photoUrl by remember { mutableStateOf(existing?.photoUrl.orEmpty()) }
+    var photoStoragePath by remember { mutableStateOf(existing?.photoStoragePath.orEmpty()) }
+    var isUploadingPhoto by remember { mutableStateOf(false) }
     var isSaving by remember { mutableStateOf(false) }
 
-    Dialog(onDismissRequest = { if (!isSaving) onDismiss() }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    val photoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            scope.launch {
+                isUploadingPhoto = true
+                try {
+                    val res = baseRepo.uploadFile(
+                        context = context,
+                        uri = uri,
+                        folder = "${storagePrefix}inventory_photos"
+                    )
+                    photoUrl = res.downloadUrl
+                    photoStoragePath = res.remoteStoragePath.ifBlank { res.storagePath }
+                    Toast.makeText(context, "Malzeme fotoğrafı yüklendi.", Toast.LENGTH_SHORT).show()
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (e: Exception) {
+                    Toast.makeText(context, sanitizeUserErrorMessage(e, "Fotoğraf yüklenemedi."), Toast.LENGTH_SHORT).show()
+                } finally {
+                    isUploadingPhoto = false
+                }
+            }
+        }
+    }
+
+    Dialog(onDismissRequest = { if (!isSaving && !isUploadingPhoto) onDismiss() }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(
             modifier = Modifier.fillMaxWidth(0.94f).heightIn(max = 650.dp),
             shape = RoundedCornerShape(20.dp),
@@ -604,10 +650,77 @@ private fun InventoryItemFormDialog(
 
                 OutlinedTextField(value = storageLocation, onValueChange = { storageLocation = it }, label = { Text("Dolap / Raf Konumu") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(value = description, onValueChange = { description = it }, label = { Text("Teknik Özellik / Not") }, minLines = 2, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = photoUrl, onValueChange = { photoUrl = it }, label = { Text("Görsel URL (İsteğe Bağlı)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+
+                Text("Malzeme Fotoğrafı (İsteğe Bağlı)", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = ext.textSecondary)
+                if (photoUrl.isNotBlank()) {
+                    val previewModel = remember(photoUrl) { resolveMediaImageModel(photoUrl) }
+                    if (previewModel != null) {
+                        AsyncImage(
+                            model = previewModel,
+                            contentDescription = "Malzeme Önizleme",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(130.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                        )
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            photoPickerLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            )
+                        },
+                        enabled = !isUploadingPhoto && !isSaving,
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("inventory_pick_photo_btn"),
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        if (isUploadingPhoto) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Yükleniyor...", fontSize = 12.sp)
+                        } else {
+                            Icon(Icons.Default.AddPhotoAlternate, contentDescription = "Malzeme Fotoğrafı Seç", modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(if (photoUrl.isBlank()) "Galeriden Fotoğraf Seç" else "Fotoğrafı Değiştir", fontSize = 12.sp)
+                        }
+                    }
+                    if (photoUrl.isNotBlank()) {
+                        TextButton(
+                            onClick = {
+                                photoUrl = ""
+                                photoStoragePath = ""
+                            },
+                            enabled = !isUploadingPhoto && !isSaving,
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        ) {
+                            Text("Kaldır", color = ext.dangerText, fontSize = 12.sp)
+                        }
+                    }
+                }
+
+                OutlinedTextField(
+                    value = photoUrl,
+                    onValueChange = {
+                        photoUrl = it
+                        if (photoStoragePath.isNotBlank()) photoStoragePath = ""
+                    },
+                    label = { Text("Görsel URL (İsteğe Bağlı)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
 
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    TextButton(onClick = onDismiss, enabled = !isSaving) { Text("İptal") }
+                    TextButton(onClick = onDismiss, enabled = !isSaving && !isUploadingPhoto) { Text("İptal") }
                     Spacer(modifier = Modifier.width(8.dp))
                     Button(
                         onClick = {
@@ -626,11 +739,12 @@ private fun InventoryItemFormDialog(
                                     storageLocation = storageLocation.trim(),
                                     minStockThreshold = threshold,
                                     photoUrl = photoUrl.trim(),
+                                    photoStoragePath = photoStoragePath.trim(),
                                     createdByName = base.createdByName.ifBlank { actorName }
                                 )
                             )
                         },
-                        enabled = !isSaving && name.trim().length >= 2,
+                        enabled = !isSaving && !isUploadingPhoto && name.trim().length >= 2,
                         colors = ButtonDefaults.buttonColors(containerColor = ext.accentBlueSolid, contentColor = Color.White)
                     ) {
                         if (isSaving) CircularProgressIndicator(modifier = Modifier.size(16.dp), color = Color.White, strokeWidth = 2.dp)

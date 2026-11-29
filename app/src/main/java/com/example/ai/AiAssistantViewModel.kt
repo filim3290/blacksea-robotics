@@ -1,5 +1,6 @@
 package com.example.ai
 
+import android.graphics.Bitmap
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -23,12 +24,26 @@ sealed interface AiUiState {
     data class Error(val message: String) : AiUiState
 }
 
+data class SelectedAiImage(
+    val bitmap: Bitmap,
+    val label: String,
+    val sizeBytes: Long
+)
+
 data class AiChatMessage(
     val id: String,
     val isUser: Boolean,
     val text: String,
+    val imageBitmap: Bitmap? = null,
     val draft: AiDraftAction? = null,
     val draftApplied: Boolean = false
+)
+
+private data class LastAiAttempt(
+    val prompt: String,
+    val teamContext: String,
+    val generateDraft: Boolean,
+    val attachedBitmap: Bitmap?
 )
 
 class AiAssistantViewModel(
@@ -40,12 +55,16 @@ class AiAssistantViewModel(
     }
 
     private var boundTeamId: String = ""
+    private var lastAttempt: LastAiAttempt? = null
 
     private val _uiState = MutableStateFlow<AiUiState>(AiUiState.Idle)
     val uiState: StateFlow<AiUiState> = _uiState.asStateFlow()
 
     private val _messages = MutableStateFlow<List<AiChatMessage>>(emptyList())
     val messages: StateFlow<List<AiChatMessage>> = _messages.asStateFlow()
+
+    private val _attachedImage = MutableStateFlow<SelectedAiImage?>(null)
+    val attachedImage: StateFlow<SelectedAiImage?> = _attachedImage.asStateFlow()
 
     /**
      * Strictly resets AI conversation memory when switching between teams so context from one
@@ -55,9 +74,19 @@ class AiAssistantViewModel(
         val clean = teamId.trim()
         if (clean != boundTeamId) {
             boundTeamId = clean
+            lastAttempt = null
+            _attachedImage.value = null
             _messages.value = emptyList()
             _uiState.value = AiUiState.Idle
         }
+    }
+
+    fun setAttachedImage(image: SelectedAiImage) {
+        _attachedImage.value = image
+    }
+
+    fun clearAttachedImage() {
+        _attachedImage.value = null
     }
 
     fun clearError() {
@@ -66,22 +95,69 @@ class AiAssistantViewModel(
         }
     }
 
+    fun canRetry(): Boolean = lastAttempt != null
+
+    fun retryLastPrompt() {
+        val attempt = lastAttempt ?: return
+        executeRequest(
+            cleanPrompt = attempt.prompt,
+            teamContext = attempt.teamContext,
+            generateDraft = attempt.generateDraft,
+            attachedBitmap = attempt.attachedBitmap,
+            appendUserMessage = false
+        )
+    }
+
     fun askAssistant(
         prompt: String,
         teamContext: String,
-        generateDraft: Boolean = false
+        generateDraft: Boolean = false,
+        attachedBitmap: Bitmap? = _attachedImage.value?.bitmap
     ) {
-        val cleanPrompt = prompt.trim()
-        if (cleanPrompt.isBlank()) return
+        val rawPrompt = prompt.trim()
+        val effectiveBitmap = attachedBitmap
+        if (rawPrompt.isBlank() && effectiveBitmap == null) return
         if (_uiState.value is AiUiState.Loading || _uiState.value is AiUiState.Streaming) return
 
-        val historyPairs = _messages.value.map { it.isUser to it.text }
-        val userMsg = AiChatMessage(
-            id = "u_${System.nanoTime()}",
-            isUser = true,
-            text = cleanPrompt
+        val effectivePrompt = rawPrompt.ifBlank {
+            "Bu görseli teknik açıdan incele, gördüğün bileşenleri, bağlantıları ve önerilerini paylaş."
+        }
+        _attachedImage.value = null
+        executeRequest(
+            cleanPrompt = effectivePrompt,
+            teamContext = teamContext,
+            generateDraft = generateDraft,
+            attachedBitmap = effectiveBitmap,
+            appendUserMessage = true
         )
-        _messages.value = _messages.value + userMsg
+    }
+
+    private fun executeRequest(
+        cleanPrompt: String,
+        teamContext: String,
+        generateDraft: Boolean,
+        attachedBitmap: Bitmap?,
+        appendUserMessage: Boolean
+    ) {
+        if (_uiState.value is AiUiState.Loading || _uiState.value is AiUiState.Streaming) return
+
+        lastAttempt = LastAiAttempt(
+            prompt = cleanPrompt,
+            teamContext = teamContext,
+            generateDraft = generateDraft,
+            attachedBitmap = attachedBitmap
+        )
+
+        val historyPairs = _messages.value.map { it.isUser to it.text }
+        if (appendUserMessage) {
+            val userMsg = AiChatMessage(
+                id = "u_${System.nanoTime()}",
+                isUser = true,
+                text = cleanPrompt,
+                imageBitmap = attachedBitmap
+            )
+            _messages.value = _messages.value + userMsg
+        }
         _uiState.value = AiUiState.Loading
 
         viewModelScope.launch {
@@ -89,7 +165,8 @@ class AiAssistantViewModel(
                 if (generateDraft) {
                     val draft = aiRepository.generateStructuredDraft(
                         teamContext = teamContext,
-                        userRequest = cleanPrompt
+                        userRequest = cleanPrompt,
+                        attachedBitmap = attachedBitmap
                     )
                     val summaryText = if (draft.hasActionableDraft()) {
                         val kindLabel = when (draft.kind) {
@@ -108,13 +185,15 @@ class AiAssistantViewModel(
                         text = summaryText,
                         draft = draft.takeIf { it.hasActionableDraft() }
                     )
+                    lastAttempt = null
                     _uiState.value = AiUiState.Success(summaryText)
                 } else {
                     val accumulated = StringBuilder()
                     aiRepository.streamReply(
                         teamContext = teamContext,
                         history = historyPairs,
-                        userMessage = cleanPrompt
+                        userMessage = cleanPrompt,
+                        attachedBitmap = attachedBitmap
                     ).collect { chunk ->
                         accumulated.append(chunk)
                         _uiState.value = AiUiState.Streaming(accumulated.toString())
@@ -126,6 +205,7 @@ class AiAssistantViewModel(
                             isUser = false,
                             text = finalReply
                         )
+                        lastAttempt = null
                         _uiState.value = AiUiState.Success(finalReply)
                     } else {
                         _uiState.value = AiUiState.Error("Yapay zekâ boş bir yanıt döndürdü.")

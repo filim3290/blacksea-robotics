@@ -10,6 +10,7 @@ import com.example.model.InventoryTransactionLog
 import com.example.model.MemberContributionStat
 import com.example.model.PLATFORM_MAIN_TEAM_ID
 import com.example.model.ProjectActivityEntry
+import com.example.model.RobotLabAttachment
 import com.example.model.RobotProject
 import com.example.model.RobotProjectStatus
 import com.example.model.RobotTestLog
@@ -308,6 +309,8 @@ class WorkspaceRepository(val baseRepo: BlackseaRepository) {
         attachmentUrl: String = task.attachmentUrl,
         attachmentName: String = task.attachmentName,
         attachmentType: String = task.attachmentType,
+        attachmentStoragePath: String = task.attachmentStoragePath,
+        attachmentSize: Long = task.attachmentSize,
         actorName: String,
         teamName: String = ""
     ): Result<Unit> {
@@ -343,6 +346,8 @@ class WorkspaceRepository(val baseRepo: BlackseaRepository) {
             "attachmentUrl" to attachmentUrl.trim().take(1500),
             "attachmentName" to attachmentName.trim().take(160),
             "attachmentType" to attachmentType.trim().take(40),
+            "attachmentStoragePath" to attachmentStoragePath.trim().take(500),
+            "attachmentSize" to attachmentSize.coerceAtLeast(0L),
             "updatedAt" to FieldValue.serverTimestamp()
         )
         return try {
@@ -462,6 +467,7 @@ class WorkspaceRepository(val baseRepo: BlackseaRepository) {
             put("name", cleanName)
             put("description", project.description.trim().take(2000))
             put("coverImageUrl", project.coverImageUrl.trim().take(1500))
+            put("coverImageStoragePath", project.coverImageStoragePath.trim().take(500))
             put("season", project.season.trim().ifBlank { "2026" }.take(40))
             put("category", project.category.trim().ifBlank { "FRC / TEKNOFEST" }.take(60))
             put("leadUserId", project.leadUserId.trim().take(128))
@@ -491,6 +497,19 @@ class WorkspaceRepository(val baseRepo: BlackseaRepository) {
             put("softwareNotes", project.softwareNotes.trim().take(4000))
             put("softwareCodeSnippet", project.softwareCodeSnippet.take(12000))
             put("softwareBugs", project.softwareBugs.map { it.trim() }.filter { it.isNotBlank() }.take(60))
+            put("attachments", project.attachments.take(50).map { att ->
+                mapOf(
+                    "id" to att.id.ifBlank { "att_${System.nanoTime()}" },
+                    "name" to att.name.trim().take(160),
+                    "url" to att.url.trim().take(1500),
+                    "fileType" to att.fileType.trim().take(40),
+                    "fileSize" to att.fileSize.coerceAtLeast(0L),
+                    "storagePath" to att.storagePath.trim().take(500),
+                    "tabSection" to att.tabSection.trim().ifBlank { "mechanical" }.take(40),
+                    "uploadedById" to att.uploadedById.trim().take(128),
+                    "uploadedByName" to att.uploadedByName.trim().take(120)
+                )
+            })
             if (isCreate) {
                 put("createdById", uid)
                 put("createdByName", actorName.trim().ifBlank { "Takım Üyesi" }.take(120))
@@ -517,13 +536,76 @@ class WorkspaceRepository(val baseRepo: BlackseaRepository) {
         }
     }
 
+    suspend fun addProjectAttachment(
+        teamId: String,
+        project: RobotProject,
+        attachment: RobotLabAttachment,
+        actorName: String
+    ): Result<Unit> {
+        val cleanTeamId = teamId.ifBlank { PLATFORM_MAIN_TEAM_ID }
+        val uid = try {
+            baseRepo.requireUserId()
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
+        val normalizedAtt = attachment.copy(
+            id = attachment.id.ifBlank { "att_${System.currentTimeMillis()}" },
+            uploadedById = attachment.uploadedById.ifBlank { uid },
+            uploadedByName = attachment.uploadedByName.ifBlank { actorName }
+        )
+        return saveRobotProject(
+            teamId = cleanTeamId,
+            project = project.copy(attachments = (project.attachments + normalizedAtt).take(50)),
+            actorName = actorName,
+            activitySummary = "Dosya eklendi (${normalizedAtt.tabSection}): ${normalizedAtt.name}"
+        ).map { Unit }
+    }
+
+    suspend fun removeProjectAttachment(
+        teamId: String,
+        project: RobotProject,
+        attachment: RobotLabAttachment,
+        actorName: String
+    ): Result<Unit> {
+        val cleanTeamId = teamId.ifBlank { PLATFORM_MAIN_TEAM_ID }
+        val updated = project.attachments.filterNot { it.id == attachment.id }
+        val result = saveRobotProject(
+            teamId = cleanTeamId,
+            project = project.copy(attachments = updated),
+            actorName = actorName,
+            activitySummary = "Dosya kaldırıldı: ${attachment.name}"
+        ).map { Unit }
+        if (result.isSuccess && attachment.storagePath.isNotBlank()) {
+            try {
+                baseRepo.deleteStorageObject(attachment.storagePath)
+            } catch (_: Exception) {
+            }
+        }
+        return result
+    }
+
     suspend fun deleteRobotProject(teamId: String, projectId: String): Result<Unit> {
         val cleanTeamId = teamId.ifBlank { PLATFORM_MAIN_TEAM_ID }
         val docRef = projectsCol(cleanTeamId).document(projectId)
         return try {
             try {
+                val existing = docRef.get().await().toObject(RobotProject::class.java)
+                if (existing != null) {
+                    if (existing.coverImageStoragePath.isNotBlank()) {
+                        baseRepo.deleteStorageObject(existing.coverImageStoragePath)
+                    }
+                    existing.attachments.forEach { att ->
+                        if (att.storagePath.isNotBlank()) {
+                            baseRepo.deleteStorageObject(att.storagePath)
+                        }
+                    }
+                }
                 val logs = docRef.collection("test_logs").get().await()
-                logs.documents.forEach { it.reference.delete().await() }
+                logs.documents.forEach { d ->
+                    val mediaPath = d.getString("mediaStoragePath").orEmpty()
+                    if (mediaPath.isNotBlank()) baseRepo.deleteStorageObject(mediaPath)
+                    d.reference.delete().await()
+                }
                 val act = docRef.collection("activity").get().await()
                 act.documents.forEach { it.reference.delete().await() }
             } catch (_: Exception) {
@@ -580,6 +662,9 @@ class WorkspaceRepository(val baseRepo: BlackseaRepository) {
                     "solutionApplied" to log.solutionApplied.trim().take(1500),
                     "mediaUrl" to log.mediaUrl.trim().take(1500),
                     "mediaType" to log.mediaType.trim().take(40),
+                    "mediaName" to log.mediaName.trim().take(160),
+                    "mediaStoragePath" to log.mediaStoragePath.trim().take(500),
+                    "mediaSize" to log.mediaSize.coerceAtLeast(0L),
                     "authorId" to uid,
                     "authorName" to log.authorName.trim().ifBlank { "Takım Üyesi" }.take(120),
                     "createdAt" to FieldValue.serverTimestamp()
@@ -603,8 +688,14 @@ class WorkspaceRepository(val baseRepo: BlackseaRepository) {
 
     suspend fun deleteProjectTestLog(teamId: String, projectId: String, logId: String): Result<Unit> {
         val cleanTeamId = teamId.ifBlank { PLATFORM_MAIN_TEAM_ID }
+        val docRef = projectsCol(cleanTeamId).document(projectId).collection("test_logs").document(logId)
         return try {
-            projectsCol(cleanTeamId).document(projectId).collection("test_logs").document(logId).delete().await()
+            try {
+                val mediaPath = docRef.get().await().getString("mediaStoragePath").orEmpty()
+                if (mediaPath.isNotBlank()) baseRepo.deleteStorageObject(mediaPath)
+            } catch (_: Exception) {
+            }
+            docRef.delete().await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -898,6 +989,7 @@ class WorkspaceRepository(val baseRepo: BlackseaRepository) {
             put("category", item.category.ifBlank { "Elektronik" }.take(60))
             put("description", item.description.trim().take(1000))
             put("photoUrl", item.photoUrl.trim().take(1500))
+            put("photoStoragePath", item.photoStoragePath.trim().take(500))
             put("quantity", item.quantity.coerceAtLeast(0L))
             put("unit", item.unit.trim().ifBlank { "Adet" }.take(30))
             put("storageLocation", item.storageLocation.trim().take(120))
@@ -957,8 +1049,14 @@ class WorkspaceRepository(val baseRepo: BlackseaRepository) {
 
     suspend fun deleteInventoryItem(teamId: String, itemId: String): Result<Unit> {
         val cleanTeamId = teamId.ifBlank { PLATFORM_MAIN_TEAM_ID }
+        val docRef = inventoryCol(cleanTeamId).document(itemId)
         return try {
-            inventoryCol(cleanTeamId).document(itemId).delete().await()
+            try {
+                val photoPath = docRef.get().await().getString("photoStoragePath").orEmpty()
+                if (photoPath.isNotBlank()) baseRepo.deleteStorageObject(photoPath)
+            } catch (_: Exception) {
+            }
+            docRef.delete().await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e

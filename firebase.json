@@ -2,7 +2,24 @@
   "firestore": [
     {
       "database": "ai-studio-android-blacksea-27125b24-558f-4010-a33d-dc3c32b154ad",
-      "rules": "firestore.rules"
+      "rules": "firestore.rules",
+      "indexes": "firestore.indexes.json"
+    }
+  ],
+  "storage": {
+    "rules": "storage.rules"
+  },
+  "functions": [
+    {
+      "source": "functions",
+      "codebase": "default",
+      "ignore": [
+        "node_modules",
+        ".git",
+        "firebase-debug.log",
+        "firebase-debug.*.log",
+        "*.local"
+      ]
     }
   ],
   "emulators": {
@@ -13,6 +30,10 @@
     "auth": {
       "host": "127.0.0.1",
       "port": 9099
+    },
+    "storage": {
+      "host": "127.0.0.1",
+      "port": 9199
     },
     "ui": {
       "enabled": false

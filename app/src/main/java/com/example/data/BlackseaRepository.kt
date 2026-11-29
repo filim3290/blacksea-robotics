@@ -49,7 +49,9 @@ import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.SetOptions
 import com.google.firebase.firestore.Source
 import com.google.firebase.firestore.snapshots
+import com.google.firebase.messaging.FirebaseMessaging
 import com.google.firebase.storage.FirebaseStorage
+import com.google.firebase.storage.StorageMetadata
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
@@ -67,6 +69,7 @@ import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.UUID
@@ -80,7 +83,8 @@ data class FileUploadResult(
     val textContent: String = "",
     val storagePath: String = "",
     val thumbnailUrl: String = "",
-    val mediaDurationMs: Long = 0L
+    val mediaDurationMs: Long = 0L,
+    val remoteStoragePath: String = ""
 )
 
 sealed interface UserProfileLoadState {
@@ -216,6 +220,9 @@ class BlackseaRepository(val db: FirebaseFirestore) {
     )
 
     private val auth get() = Firebase.auth
+
+    private val safeContextOrNull: Context?
+        get() = try { db.app.applicationContext } catch (_: Exception) { null }
 
     private fun resolveFirebaseStorage(): FirebaseStorage {
         return try {
@@ -453,6 +460,130 @@ class BlackseaRepository(val db: FirebaseFirestore) {
         }
     }
 
+    fun resolveUploadMimeType(fileName: String, contentResolverMime: String? = null, detectedType: String = ""): String {
+        val ext = fileName.substringAfterLast(".", "").lowercase(Locale.ROOT)
+        val byExt = when (ext) {
+            "jpg", "jpeg" -> "image/jpeg"
+            "png" -> "image/png"
+            "webp" -> "image/webp"
+            "gif" -> "image/gif"
+            "heic" -> "image/heic"
+            "heif" -> "image/heif"
+            "bmp" -> "image/bmp"
+            "svg" -> "image/svg+xml"
+            "mp4" -> "video/mp4"
+            "mov" -> "video/quicktime"
+            "webm" -> "video/webm"
+            "mkv" -> "video/x-matroska"
+            "avi" -> "video/x-msvideo"
+            "3gp" -> "video/3gpp"
+            "m4v" -> "video/x-m4v"
+            "m4a" -> "audio/m4a"
+            "mp3" -> "audio/mpeg"
+            "wav" -> "audio/wav"
+            "aac" -> "audio/aac"
+            "ogg" -> "audio/ogg"
+            "flac" -> "audio/flac"
+            "amr" -> "audio/amr"
+            "opus" -> "audio/opus"
+            "pdf" -> "application/pdf"
+            "doc" -> "application/msword"
+            "docx" -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            "xls" -> "application/vnd.ms-excel"
+            "xlsx" -> "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+            "ppt" -> "application/vnd.ms-powerpoint"
+            "pptx" -> "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+            "json" -> "application/json"
+            "xml" -> "application/xml"
+            "sql" -> "application/sql"
+            "csv" -> "text/csv"
+            "md" -> "text/markdown"
+            "txt", "log", "ts" -> "text/plain"
+            "html" -> "text/html"
+            "css" -> "text/css"
+            "js" -> "application/javascript"
+            "py" -> "text/x-python"
+            "kt", "kts" -> "text/x-kotlin"
+            "java" -> "text/x-java-source"
+            "c", "h", "cpp", "hpp", "ino" -> "text/x-c++src"
+            "sh" -> "text/x-sh"
+            "step", "stp" -> "model/step"
+            "stl" -> "model/stl"
+            "obj" -> "model/obj"
+            "iges" -> "model/iges"
+            "dxf" -> "image/vnd.dxf"
+            "dwg" -> "image/vnd.dwg"
+            "zip" -> "application/zip"
+            "7z" -> "application/x-7z-compressed"
+            "rar" -> "application/x-rar-compressed"
+            "tar" -> "application/x-tar"
+            "gz" -> "application/gzip"
+            else -> ""
+        }
+        if (byExt.isNotBlank()) return byExt
+        val cleanMime = contentResolverMime?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        if (cleanMime.isNotBlank() && cleanMime != "application/octet-stream" && !cleanMime.endsWith("/*")) {
+            return cleanMime
+        }
+        return when (detectedType) {
+            "image" -> "image/jpeg"
+            "video" -> "video/mp4"
+            "audio" -> "audio/m4a"
+            "pdf" -> "application/pdf"
+            "code", "text" -> "text/plain"
+            "cad" -> "model/step"
+            "zip" -> "application/zip"
+            else -> "text/plain"
+        }
+    }
+
+    private fun extractTeamIdFromStorageFolder(folder: String): String {
+        val trimmed = folder.trim().trimStart('/')
+        return if (trimmed.startsWith("teams/")) {
+            trimmed.removePrefix("teams/").substringBefore("/").ifBlank { PLATFORM_MAIN_TEAM_ID }
+        } else {
+            PLATFORM_MAIN_TEAM_ID
+        }
+    }
+
+    private fun buildUploadStorageMetadata(
+        contentType: String,
+        folder: String
+    ): StorageMetadata {
+        val uid = auth.currentUser?.uid.orEmpty()
+        val teamId = extractTeamIdFromStorageFolder(folder)
+        return StorageMetadata.Builder()
+            .setContentType(contentType)
+            .setCustomMetadata("ownerId", uid)
+            .setCustomMetadata("teamId", teamId)
+            .build()
+    }
+
+    suspend fun deleteStorageObject(storagePathOrUrl: String) = withContext(Dispatchers.IO) {
+        val trimmed = storagePathOrUrl.trim()
+        if (trimmed.isBlank() || trimmed.startsWith("local:") || trimmed.startsWith("data:")) {
+            return@withContext
+        }
+        val storageInstances = listOf(
+            try { FirebaseStorage.getInstance("gs://gen-lang-client-0922417463.firebasestorage.app") } catch (_: Exception) { null },
+            try { FirebaseStorage.getInstance("gs://gen-lang-client-0922417463.appspot.com") } catch (_: Exception) { null },
+            try { FirebaseStorage.getInstance() } catch (_: Exception) { null }
+        ).filterNotNull()
+
+        for (st in storageInstances) {
+            try {
+                val ref = if (trimmed.startsWith("http://", true) || trimmed.startsWith("https://", true) || trimmed.startsWith("gs://", true)) {
+                    st.getReferenceFromUrl(trimmed)
+                } else {
+                    st.reference.child(trimmed.trimStart('/'))
+                }
+                ref.delete().await()
+                return@withContext
+            } catch (_: Exception) {
+            }
+        }
+    }
+
     suspend fun uploadFile(
         context: Context,
         uri: Uri,
@@ -485,6 +616,7 @@ class BlackseaRepository(val db: FirebaseFirestore) {
         var downloadUrl = ""
         var textContent = ""
         var storagePath = ""
+        var remoteStoragePath = ""
 
         if (fileType == "code" || fileType == "text" || name.endsWith(".json", ignoreCase = true)) {
             try {
@@ -521,14 +653,20 @@ class BlackseaRepository(val db: FirebaseFirestore) {
         ).filterNotNull()
 
         val uniqueStoragePath = "$folder/${System.currentTimeMillis()}_$safeName"
+        val resolvedMime = if (compressedImageBytes != null && compressedImageBytes.isNotEmpty()) {
+            "image/jpeg"
+        } else {
+            resolveUploadMimeType(safeName, mimeType, fileType)
+        }
+        val uploadMetadata = buildUploadStorageMetadata(resolvedMime, folder)
 
         for (st in storageInstances) {
             try {
                 val storageRef = st.reference.child(uniqueStoragePath)
                 val uploadTask = if (compressedImageBytes != null && compressedImageBytes.isNotEmpty()) {
-                    storageRef.putBytes(compressedImageBytes)
+                    storageRef.putBytes(compressedImageBytes, uploadMetadata)
                 } else {
-                    storageRef.putFile(uri)
+                    storageRef.putFile(uri, uploadMetadata)
                 }
                 uploadTask.addOnProgressListener { taskSnapshot ->
                     val total = taskSnapshot.totalByteCount
@@ -540,6 +678,8 @@ class BlackseaRepository(val db: FirebaseFirestore) {
                 uploadTask.await()
                 downloadUrl = storageRef.downloadUrl.await().toString()
                 if (downloadUrl.isNotBlank()) {
+                    remoteStoragePath = uniqueStoragePath
+                    storagePath = uniqueStoragePath
                     onProgress(100)
                     break
                 }
@@ -587,7 +727,8 @@ class BlackseaRepository(val db: FirebaseFirestore) {
             textContent = textContent,
             storagePath = storagePath,
             thumbnailUrl = videoThumbnailDataUri,
-            mediaDurationMs = mediaDurationMs
+            mediaDurationMs = mediaDurationMs,
+            remoteStoragePath = remoteStoragePath
         )
     }
 
@@ -600,6 +741,7 @@ class BlackseaRepository(val db: FirebaseFirestore) {
         val name = file.name
         val size = file.length()
         var downloadUrl = ""
+        var remoteStoragePath = ""
 
         val storageInstances = listOf(
             try { FirebaseStorage.getInstance("gs://gen-lang-client-0922417463.firebasestorage.app") } catch (_: Exception) { null },
@@ -610,11 +752,13 @@ class BlackseaRepository(val db: FirebaseFirestore) {
         val safeName = name.replace("[^a-zA-Z0-9._-]".toRegex(), "_")
         val uniquePath = "$folder/${System.currentTimeMillis()}_$safeName"
         val uri = Uri.fromFile(file)
+        val resolvedMime = resolveUploadMimeType(safeName, null, fileType)
+        val uploadMetadata = buildUploadStorageMetadata(resolvedMime, folder)
 
         for (st in storageInstances) {
             try {
                 val storageRef = st.reference.child(uniquePath)
-                val uploadTask = storageRef.putFile(uri)
+                val uploadTask = storageRef.putFile(uri, uploadMetadata)
                 uploadTask.addOnProgressListener { taskSnapshot ->
                     val total = taskSnapshot.totalByteCount
                     if (total > 0) {
@@ -625,6 +769,7 @@ class BlackseaRepository(val db: FirebaseFirestore) {
                 uploadTask.await()
                 downloadUrl = storageRef.downloadUrl.await().toString()
                 if (downloadUrl.isNotBlank()) {
+                    remoteStoragePath = uniquePath
                     onProgress(100)
                     break
                 }
@@ -654,7 +799,9 @@ class BlackseaRepository(val db: FirebaseFirestore) {
             fileType = fileType,
             fileSize = size,
             downloadUrl = downloadUrl,
-            textContent = ""
+            textContent = "",
+            storagePath = remoteStoragePath,
+            remoteStoragePath = remoteStoragePath
         )
     }
 
@@ -674,10 +821,11 @@ class BlackseaRepository(val db: FirebaseFirestore) {
         ).filterNotNull()
 
         val uniquePath = "team_logos/${System.currentTimeMillis()}_$safeHint.jpg"
+        val logoMetadata = buildUploadStorageMetadata("image/jpeg", "team_logos")
         for (st in storageInstances) {
             try {
                 val storageRef = st.reference.child(uniquePath)
-                storageRef.putBytes(bytes).await()
+                storageRef.putBytes(bytes, logoMetadata).await()
                 val downloadUrl = storageRef.downloadUrl.await().toString()
                 if (downloadUrl.isNotBlank()) {
                     return@withContext Result.success(downloadUrl)
@@ -3134,6 +3282,21 @@ class BlackseaRepository(val db: FirebaseFirestore) {
             }
 
             try {
+                val fcmTokensSnap = db.collection("users").document(uid).collection("fcm_tokens").get().await()
+                if (!fcmTokensSnap.isEmpty) {
+                    fcmTokensSnap.documents.chunked(450).forEach { chunk ->
+                        val batch = db.batch()
+                        chunk.forEach { batch.delete(it.reference) }
+                        batch.commit().await()
+                    }
+                }
+                safeContextOrNull?.getSharedPreferences("bsr_fcm_prefs", Context.MODE_PRIVATE)
+                    ?.edit()?.clear()?.apply()
+            } catch (fcmCleanupEx: Exception) {
+                logDebugWarn("Repository", "FCM token cleanup before delete skipped", fcmCleanupEx)
+            }
+
+            try {
                 if (myMembershipsSnap != null && !myMembershipsSnap.isEmpty) {
                     myMembershipsSnap.documents.chunked(450).forEach { chunk ->
                         val batch = db.batch()
@@ -3157,6 +3320,83 @@ class BlackseaRepository(val db: FirebaseFirestore) {
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.DELETE, path)
             throw e
+        }
+    }
+
+    fun computeFcmTokenDocId(token: String): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(token.toByteArray(Charsets.UTF_8))
+        val hex = digest.joinToString("") { "%02x".format(it) }.take(32)
+        return "dev_$hex"
+    }
+
+    suspend fun registerFcmToken(
+        context: Context? = safeContextOrNull,
+        explicitToken: String? = null,
+        appVersionName: String = "",
+        appVersionCode: Int = 0
+    ) {
+        val uid = auth.currentUser?.uid?.trim().orEmpty()
+        if (uid.isBlank()) return
+        try {
+            val token = explicitToken?.trim()?.takeIf { it.length >= 20 }
+                ?: FirebaseMessaging.getInstance().token.await().trim()
+            if (token.length < 20) return
+            val docId = computeFcmTokenDocId(token)
+            val payload = mutableMapOf<String, Any>(
+                "token" to token,
+                "userId" to uid,
+                "platform" to "android",
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (appVersionName.isNotBlank()) {
+                payload["appVersionName"] = appVersionName.take(40)
+            }
+            if (appVersionCode >= 0) {
+                payload["appVersionCode"] = appVersionCode
+            }
+            db.collection("users")
+                .document(uid)
+                .collection("fcm_tokens")
+                .document(docId)
+                .set(payload, SetOptions.merge())
+                .await()
+
+            (context ?: safeContextOrNull)?.getSharedPreferences("bsr_fcm_prefs", Context.MODE_PRIVATE)
+                ?.edit()
+                ?.putString("last_token_doc_id_$uid", docId)
+                ?.apply()
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            logDebugWarn("Repository", "FCM token sync skipped", e)
+        }
+    }
+
+    suspend fun unregisterCurrentFcmToken(context: Context? = safeContextOrNull) {
+        val uid = auth.currentUser?.uid?.trim().orEmpty()
+        if (uid.isBlank()) return
+        try {
+            val prefs = (context ?: safeContextOrNull)?.getSharedPreferences("bsr_fcm_prefs", Context.MODE_PRIVATE)
+            val cachedDocId = prefs?.getString("last_token_doc_id_$uid", null).orEmpty()
+            val resolvedDocId = if (cachedDocId.isNotBlank()) {
+                cachedDocId
+            } else {
+                val token = FirebaseMessaging.getInstance().token.await().trim()
+                if (token.length >= 20) computeFcmTokenDocId(token) else ""
+            }
+            if (resolvedDocId.isNotBlank()) {
+                db.collection("users")
+                    .document(uid)
+                    .collection("fcm_tokens")
+                    .document(resolvedDocId)
+                    .delete()
+                    .await()
+            }
+            prefs?.edit()?.remove("last_token_doc_id_$uid")?.apply()
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            logDebugWarn("Repository", "FCM token removal on sign-out skipped", e)
         }
     }
 
@@ -4345,7 +4585,9 @@ class BlackseaRepository(val db: FirebaseFirestore) {
         dueDateMs: Long = 0L,
         attachmentUrl: String = "",
         attachmentName: String = "",
-        attachmentType: String = ""
+        attachmentType: String = "",
+        attachmentStoragePath: String = "",
+        attachmentSize: Long = 0L
     ): Result<String> {
         val cleanTeamId = teamId.ifBlank { PLATFORM_MAIN_TEAM_ID }
         val cleanTitle = title.trim().take(140)
@@ -4390,6 +4632,8 @@ class BlackseaRepository(val db: FirebaseFirestore) {
             "attachmentUrl" to attachmentUrl.trim().take(1500),
             "attachmentName" to attachmentName.trim().take(160),
             "attachmentType" to attachmentType.trim().take(40),
+            "attachmentStoragePath" to attachmentStoragePath.trim().take(500),
+            "attachmentSize" to attachmentSize.coerceAtLeast(0L),
             "createdAt" to FieldValue.serverTimestamp(),
             "updatedAt" to FieldValue.serverTimestamp()
         )
@@ -4442,8 +4686,14 @@ class BlackseaRepository(val db: FirebaseFirestore) {
 
     suspend fun deleteTeamTask(teamId: String, taskId: String): Result<Unit> {
         val cleanTeamId = teamId.ifBlank { PLATFORM_MAIN_TEAM_ID }
+        val docRef = tasksCollection(cleanTeamId).document(taskId)
         return try {
-            tasksCollection(cleanTeamId).document(taskId).delete().await()
+            try {
+                val attPath = docRef.get().await().getString("attachmentStoragePath").orEmpty()
+                if (attPath.isNotBlank()) deleteStorageObject(attPath)
+            } catch (_: Exception) {
+            }
+            docRef.delete().await()
             Result.success(Unit)
         } catch (ce: CancellationException) {
             throw ce

@@ -21,3 +21,6 @@ debug.keystore
 *.p12
 *.bks
 *-debug.log
+functions/node_modules/
+functions/lib/
+functions/firebase-debug.log*

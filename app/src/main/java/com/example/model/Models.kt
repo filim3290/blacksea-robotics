@@ -398,6 +398,8 @@ data class TeamTask(
     val attachmentUrl: String = "",
     val attachmentName: String = "",
     val attachmentType: String = "",
+    val attachmentStoragePath: String = "",
+    val attachmentSize: Long = 0L,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {

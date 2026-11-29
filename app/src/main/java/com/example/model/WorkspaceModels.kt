@@ -62,12 +62,27 @@ data class RobotMilestone(
 
 @Keep
 @IgnoreExtraProperties
+data class RobotLabAttachment(
+    val id: String = "",
+    val name: String = "",
+    val url: String = "",
+    val fileType: String = "",
+    val fileSize: Long = 0L,
+    val storagePath: String = "",
+    val tabSection: String = "mechanical",
+    val uploadedById: String = "",
+    val uploadedByName: String = ""
+)
+
+@Keep
+@IgnoreExtraProperties
 data class RobotProject(
     @DocumentId val id: String = "",
     val teamId: String = PLATFORM_MAIN_TEAM_ID,
     val name: String = "",
     val description: String = "",
     val coverImageUrl: String = "",
+    val coverImageStoragePath: String = "",
     val season: String = "2026",
     val category: String = "FRC / TEKNOFEST",
     val leadUserId: String = "",
@@ -93,6 +108,7 @@ data class RobotProject(
     val softwareNotes: String = "",
     val softwareCodeSnippet: String = "",
     val softwareBugs: List<String> = emptyList(),
+    val attachments: List<RobotLabAttachment> = emptyList(),
     val createdById: String = "",
     val createdByName: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
@@ -132,6 +148,9 @@ data class RobotTestLog(
     val solutionApplied: String = "",
     val mediaUrl: String = "",
     val mediaType: String = "",
+    val mediaName: String = "",
+    val mediaStoragePath: String = "",
+    val mediaSize: Long = 0L,
     val authorId: String = "",
     val authorName: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null
@@ -308,6 +327,7 @@ data class InventoryItem(
     val category: String = "Elektronik",
     val description: String = "",
     val photoUrl: String = "",
+    val photoStoragePath: String = "",
     val quantity: Long = 0L,
     val unit: String = "Adet",
     val storageLocation: String = "",

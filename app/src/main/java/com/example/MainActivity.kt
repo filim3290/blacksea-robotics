@@ -126,10 +126,18 @@ class MainActivity : ComponentActivity() {
 
     private fun handleNotificationIntent(intent: Intent?) {
         if (intent == null) return
-        val notifType = intent.getStringExtra(TeamNotificationDispatcher.EXTRA_NOTIF_TYPE).orEmpty()
-        val roomId = intent.getStringExtra(TeamNotificationDispatcher.EXTRA_NOTIF_ROOM_ID).orEmpty()
-        val teamId = intent.getStringExtra(TeamNotificationDispatcher.EXTRA_NOTIF_TEAM_ID).orEmpty()
-        val openUpdate = intent.getBooleanExtra(TeamNotificationDispatcher.EXTRA_OPEN_UPDATE_DIALOG, false)
+        val notifType = intent.getStringExtra(TeamNotificationDispatcher.EXTRA_NOTIF_TYPE)
+            ?: intent.getStringExtra("type")
+            ?: ""
+        val roomId = intent.getStringExtra(TeamNotificationDispatcher.EXTRA_NOTIF_ROOM_ID)
+            ?: intent.getStringExtra("roomId")
+            ?: ""
+        val teamId = intent.getStringExtra(TeamNotificationDispatcher.EXTRA_NOTIF_TEAM_ID)
+            ?: intent.getStringExtra("teamId")
+            ?: ""
+        val openUpdate = intent.getBooleanExtra(TeamNotificationDispatcher.EXTRA_OPEN_UPDATE_DIALOG, false) ||
+            intent.getStringExtra(TeamNotificationDispatcher.EXTRA_OPEN_UPDATE_DIALOG).equals("true", ignoreCase = true) ||
+            intent.getStringExtra("openUpdateDialog").equals("true", ignoreCase = true)
         if (notifType.isNotBlank() || openUpdate) {
             pendingNavEvent.value = NotificationNavEvent(
                 type = notifType,
@@ -142,6 +150,10 @@ class MainActivity : ComponentActivity() {
             intent.removeExtra(TeamNotificationDispatcher.EXTRA_NOTIF_ROOM_ID)
             intent.removeExtra(TeamNotificationDispatcher.EXTRA_NOTIF_TEAM_ID)
             intent.removeExtra(TeamNotificationDispatcher.EXTRA_OPEN_UPDATE_DIALOG)
+            intent.removeExtra("type")
+            intent.removeExtra("roomId")
+            intent.removeExtra("teamId")
+            intent.removeExtra("openUpdateDialog")
         }
     }
 }
@@ -449,6 +461,11 @@ fun AppContent(
         val uid = authenticatedUid ?: return@LaunchedEffect
         if (uid.isBlank()) return@LaunchedEffect
         RealtimeNotificationService.startIfEnabled(context)
+        repository.registerFcmToken(
+            context = context,
+            appVersionName = updateManager.getCurrentVersionName(),
+            appVersionCode = updateManager.getCurrentVersionCode()
+        )
         if (permissionGrantCount > 0) {
             BackgroundNotificationWorker.triggerImmediateSync(context)
         }
@@ -581,9 +598,15 @@ fun AppContent(
                     onSignOut = {
                         BackgroundNotificationWorker.cancelPeriodicSync(context)
                         RealtimeNotificationService.stop(context)
-                        Firebase.auth.signOut()
-                        currentUser = null
-                        isAuthCompleted = false
+                        scope.launch {
+                            try {
+                                repository.unregisterCurrentFcmToken(context)
+                            } catch (_: Exception) {
+                            }
+                            Firebase.auth.signOut()
+                            currentUser = null
+                            isAuthCompleted = false
+                        }
                     },
                     onAccountDeleted = {
                         isSelfDeleting = true

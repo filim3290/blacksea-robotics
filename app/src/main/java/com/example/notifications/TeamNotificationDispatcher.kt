@@ -740,6 +740,112 @@ object TeamNotificationDispatcher {
         }
     }
 
+    /**
+     * Dispatches an incoming FCM push payload onto the matching OS notification channel with
+     * deep-link extras and deduplication against [selectNotificationsToDispatch].
+     */
+    fun dispatchRemoteNotification(
+        context: Context,
+        currentUserId: String?,
+        notifId: String,
+        type: String,
+        title: String,
+        body: String,
+        teamId: String = PLATFORM_MAIN_TEAM_ID,
+        teamName: String = "",
+        roomId: String = "",
+        openUpdateDialog: Boolean = false
+    ): Boolean {
+        val appCtx = context.applicationContext
+        if (!hasNotificationPermission(appCtx)) return false
+
+        val cleanType = type.trim().ifBlank { "info" }
+        val cleanTeamId = normalizeTeamKey(teamId)
+        val cleanRoomId = roomId.trim()
+        val isChat = cleanType.lowercase() in setOf("message", "mention", "reply") && cleanRoomId.isNotBlank()
+
+        if (isChat && isActivelyChattingInRoom(normalizeRoomKey(cleanRoomId), cleanTeamId)) {
+            return false
+        }
+
+        val uid = currentUserId.orEmpty().trim()
+        val prefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val idsKey = if (uid.isNotBlank()) "dispatched_list_$uid" else ""
+        if (notifId.isNotBlank() && idsKey.isNotBlank()) {
+            val alreadyDispatched = synchronized(dispatchLock) {
+                readStoredIdList(prefs.getString(idsKey, null)).contains(notifId)
+            }
+            if (alreadyDispatched) return false
+        }
+
+        return try {
+            ensureNotificationChannels(appCtx)
+            val isUpdate = openUpdateDialog || cleanType.equals("update", ignoreCase = true)
+            val channelId = if (isChat) CHANNEL_MESSAGES else resolveChannelId(cleanType)
+            val stableId = when {
+                isUpdate -> UPDATE_NOTIFICATION_ID
+                isChat -> roomSummaryNotificationId(normalizeRoomKey(cleanRoomId), cleanTeamId)
+                notifId.isNotBlank() -> (notifId.hashCode() and 0x7FFFFFFF) + 2000
+                else -> (System.nanoTime().toInt() and 0x7FFFFFFF) + 2000
+            }
+            val tapIntent = Intent(appCtx, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                putExtra(EXTRA_NOTIF_ID, notifId)
+                putExtra(EXTRA_NOTIF_TYPE, cleanType)
+                putExtra(EXTRA_NOTIF_ROOM_ID, cleanRoomId)
+                putExtra(EXTRA_NOTIF_TEAM_ID, cleanTeamId)
+                putExtra(EXTRA_OPEN_UPDATE_DIALOG, isUpdate)
+            }
+            val pendingIntent = PendingIntent.getActivity(
+                appCtx,
+                stableId,
+                tapIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            val teamPrefix = if (
+                !isUpdate &&
+                teamName.isNotBlank() &&
+                cleanTeamId != PLATFORM_MAIN_TEAM_ID &&
+                cleanTeamId != "platform" &&
+                cleanTeamId != "platform_admin" &&
+                !title.contains(teamName, ignoreCase = true)
+            ) {
+                "[$teamName] "
+            } else {
+                ""
+            }
+            val finalTitle = "$teamPrefix${title.ifBlank { "BLACKSEA ROBOTICS" }}"
+            val finalBody = body.ifBlank { finalTitle }
+            val builder = NotificationCompat.Builder(appCtx, channelId)
+                .setSmallIcon(R.drawable.ic_notification)
+                .setContentTitle(finalTitle)
+                .setContentText(finalBody)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(finalBody))
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setCategory(if (isChat) NotificationCompat.CATEGORY_MESSAGE else NotificationCompat.CATEGORY_STATUS)
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                .setDefaults(NotificationCompat.DEFAULT_ALL)
+                .setOnlyAlertOnce(false)
+                .setWhen(System.currentTimeMillis())
+                .setShowWhen(true)
+                .setContentIntent(pendingIntent)
+                .setAutoCancel(true)
+
+            val notifManager = appCtx.getSystemService(NotificationManager::class.java) ?: return false
+            notifManager.notify(stableId, builder.build())
+            if (notifId.isNotBlank() && idsKey.isNotBlank()) {
+                markIdsAsDispatched(prefs, idsKey, listOf(notifId))
+            }
+            true
+        } catch (sec: SecurityException) {
+            logDebugWarn(TAG, "Missing notification permission for remote FCM dispatch", sec)
+            false
+        } catch (e: Exception) {
+            logDebugWarn(TAG, "Failed remote FCM dispatch", e)
+            false
+        }
+    }
+
     private fun normalizeTeamKey(teamId: String?): String {
         return teamId?.trim()?.takeIf { it.isNotBlank() } ?: PLATFORM_MAIN_TEAM_ID
     }

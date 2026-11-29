@@ -187,6 +187,8 @@ service cloud.firestore {
         (!('attachmentUrl' in data) || (data.attachmentUrl is string && data.attachmentUrl.size() <= 1500)) &&
         (!('attachmentName' in data) || (data.attachmentName is string && data.attachmentName.size() <= 160)) &&
         (!('attachmentType' in data) || (data.attachmentType is string && data.attachmentType.size() <= 40)) &&
+        (!('attachmentStoragePath' in data) || (data.attachmentStoragePath is string && data.attachmentStoragePath.size() <= 500)) &&
+        (!('attachmentSize' in data) || (data.attachmentSize is int && data.attachmentSize >= 0)) &&
         data.createdAt is timestamp && data.createdAt <= request.time &&
         data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
@@ -259,6 +261,20 @@ service cloud.firestore {
         userId != request.auth.uid &&
         resource.data.get('email', '') != "filim3290@gmail.com"
       );
+
+      match /fcm_tokens/{tokenId} {
+        allow read: if isOwner(userId) || isPlatformAdmin();
+        allow create, update: if isOwner(userId) &&
+          isValidId(tokenId) &&
+          request.resource.data.token is string &&
+          request.resource.data.token.size() >= 20 &&
+          request.resource.data.token.size() <= 4096 &&
+          request.resource.data.userId == userId &&
+          (!('platform' in request.resource.data) || request.resource.data.platform in ['android', 'ios', 'web']) &&
+          (!('appVersionName' in request.resource.data) || (request.resource.data.appVersionName is string && request.resource.data.appVersionName.size() <= 40)) &&
+          (!('appVersionCode' in request.resource.data) || (request.resource.data.appVersionCode is int && request.resource.data.appVersionCode >= 0));
+        allow delete: if isOwner(userId) || isPlatformAdmin();
+      }
     }
 
     // --- TEAMS REGISTRY & APPLICATIONS ---

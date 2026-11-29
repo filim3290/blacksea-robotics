@@ -1,0 +1,425 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+
+    function firestoreDoc(relPath) {
+      return /databases/ai-studio-android-blacksea-27125b24-558f-4010-a33d-dc3c32b154ad/documents/$(relPath);
+    }
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isFounderEmail() {
+      return isAuthenticated() &&
+        request.auth.token.get('email', '').lower() == 'filim3290@gmail.com' &&
+        request.auth.token.get('email_verified', false) == true;
+    }
+
+    function isBsrAuthorizedTeacherEmail() {
+      return isAuthenticated() &&
+        request.auth.token.get('email', '').lower() == 'mehmetilkerbas@gmail.com' &&
+        request.auth.token.get('email_verified', false) == true;
+    }
+
+    function userDocExists() {
+      return firestore.exists(firestoreDoc('users/' + request.auth.uid));
+    }
+
+    function userDoc() {
+      return firestore.get(firestoreDoc('users/' + request.auth.uid)).data;
+    }
+
+    function userDataIsActive(u) {
+      return u.get('isSuperAdmin', false) == true ||
+        u.get('isPlatformAdmin', false) == true ||
+        u.get('status', 'active') in ['active', 'approved', 'ACTIVE', 'APPROVED'];
+    }
+
+    function userDataIsManager(u) {
+      return u.get('isSuperAdmin', false) == true ||
+        u.get('isPlatformAdmin', false) == true ||
+        u.get('role', '') in ['Yönetici', 'Okul Yöneticisi', 'Takım Kaptanı', 'Yetkili Öğretmen'] ||
+        u.get('roles', []).hasAny(['Yönetici', 'Okul Yöneticisi', 'Takım Kaptanı', 'Yetkili Öğretmen']);
+    }
+
+    function isActiveUser() {
+      return isAuthenticated() && (
+        isFounderEmail() ||
+        isBsrAuthorizedTeacherEmail() ||
+        (userDocExists() && userDataIsActive(userDoc()))
+      );
+    }
+
+    function isGlobalManager() {
+      return isAuthenticated() && (
+        isFounderEmail() ||
+        isBsrAuthorizedTeacherEmail() ||
+        (userDocExists() && userDataIsManager(userDoc()))
+      );
+    }
+
+    function membershipDocExists(teamId) {
+      return firestore.exists(firestoreDoc('team_memberships/' + teamId + '_' + request.auth.uid));
+    }
+
+    function membershipDoc(teamId) {
+      return firestore.get(firestoreDoc('team_memberships/' + teamId + '_' + request.auth.uid)).data;
+    }
+
+    function membershipIsActive(m) {
+      return m.get('status', '') in ['active', 'approved', 'ACTIVE', 'APPROVED'];
+    }
+
+    function membershipIsManager(m) {
+      return membershipIsActive(m) && (
+        m.get('isTeamAdmin', false) == true ||
+        m.get('role', '') in ['Yönetici', 'Okul Yöneticisi', 'Takım Kaptanı', 'Yetkili Öğretmen'] ||
+        m.get('roles', []).hasAny(['Yönetici', 'Okul Yöneticisi', 'Takım Kaptanı', 'Yetkili Öğretmen'])
+      );
+    }
+
+    function teamIsApproved(teamId) {
+      return teamId == 'blacksea_robotics'
+        ? (!firestore.exists(firestoreDoc('teams/blacksea_robotics')) ||
+           firestore.get(firestoreDoc('teams/blacksea_robotics')).data.status == 'approved')
+        : (firestore.exists(firestoreDoc('teams/' + teamId)) &&
+           firestore.get(firestoreDoc('teams/' + teamId)).data.status == 'approved');
+    }
+
+    function isLegacyBsrFallbackUser() {
+      return isFounderEmail() ||
+        isBsrAuthorizedTeacherEmail() ||
+        (userDocExists() &&
+          userDataIsActive(userDoc()) &&
+          userDoc().get('activeTeamId', '') == 'blacksea_robotics' &&
+          !membershipDocExists('blacksea_robotics'));
+    }
+
+    function isActiveTeamMember(teamId) {
+      return isAuthenticated() && isValidId(teamId) && (
+        (membershipDocExists(teamId) && membershipIsActive(membershipDoc(teamId))) ||
+        (teamId == 'blacksea_robotics' && isLegacyBsrFallbackUser())
+      );
+    }
+
+    function isTeamManager(teamId) {
+      return isAuthenticated() && isValidId(teamId) && (
+        (membershipDocExists(teamId) && membershipIsManager(membershipDoc(teamId))) ||
+        (teamId == 'blacksea_robotics' && (isFounderEmail() || isBsrAuthorizedTeacherEmail()))
+      );
+    }
+
+    function isSafeFileName() {
+      return request.resource.name is string &&
+        request.resource.name.size() > 0 &&
+        request.resource.name.size() <= 500 &&
+        !request.resource.name.lower().matches('.*\\.(apk|exe|msi|bat|cmd|com|scr|dex|jar|so|dll|vbs|ps1)$');
+    }
+
+    function hasValidOwnerMetadata() {
+      return request.resource.metadata != null &&
+        request.resource.metadata.get('ownerId', '') == request.auth.uid;
+    }
+
+    function isUploaderOwner() {
+      return resource.metadata != null &&
+        resource.metadata.get('ownerId', '') == request.auth.uid;
+    }
+
+    function isImageContentType() {
+      return request.resource.contentType != null &&
+        request.resource.contentType.matches('image/(jpeg|jpg|png|webp|gif|heic|heif|bmp)');
+    }
+
+    function isAudioContentType() {
+      return request.resource.contentType != null &&
+        request.resource.contentType.matches('audio/(mpeg|mp3|mp4|m4a|x-m4a|aac|wav|x-wav|ogg|webm|flac|amr|opus)');
+    }
+
+    function isVideoContentType() {
+      return request.resource.contentType != null &&
+        request.resource.contentType.matches('video/(mp4|quicktime|webm|x-matroska|x-msvideo|3gpp|x-m4v)');
+    }
+
+    function isDocumentOrCodeOrCadContentType() {
+      return request.resource.contentType != null && (
+        request.resource.contentType == 'application/pdf' ||
+        request.resource.contentType == 'application/msword' ||
+        request.resource.contentType == 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' ||
+        request.resource.contentType == 'application/vnd.ms-excel' ||
+        request.resource.contentType == 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' ||
+        request.resource.contentType == 'application/vnd.ms-powerpoint' ||
+        request.resource.contentType == 'application/vnd.openxmlformats-officedocument.presentationml.presentation' ||
+        request.resource.contentType == 'application/json' ||
+        request.resource.contentType == 'application/xml' ||
+        request.resource.contentType == 'application/javascript' ||
+        request.resource.contentType == 'application/sql' ||
+        request.resource.contentType == 'application/zip' ||
+        request.resource.contentType == 'application/x-zip-compressed' ||
+        request.resource.contentType == 'application/x-7z-compressed' ||
+        request.resource.contentType == 'application/x-rar-compressed' ||
+        request.resource.contentType == 'application/gzip' ||
+        request.resource.contentType == 'application/x-tar' ||
+        request.resource.contentType == 'application/sla' ||
+        request.resource.contentType == 'application/dxf' ||
+        request.resource.contentType == 'application/acad' ||
+        request.resource.contentType == 'image/vnd.dxf' ||
+        request.resource.contentType == 'image/vnd.dwg' ||
+        request.resource.contentType == 'image/svg+xml' ||
+        request.resource.contentType.matches('model/(step|stl|obj|iges|gltf-binary|gltf\\+json)') ||
+        request.resource.contentType.matches('text/(plain|markdown|csv|html|css|javascript|xml|x-python|x-c|x-c\\+\\+src|x-csrc|x-chdr|x-java-source|x-kotlin|x-sh|x-sql)')
+      );
+    }
+
+    function isAllowedTeamAsset(maxBytes) {
+      return request.resource != null &&
+        request.resource.size > 0 &&
+        request.resource.size <= maxBytes &&
+        isSafeFileName() &&
+        hasValidOwnerMetadata() &&
+        (isImageContentType() || isAudioContentType() || isVideoContentType() || isDocumentOrCodeOrCadContentType());
+    }
+
+    function isAllowedImageAsset(maxBytes) {
+      return request.resource != null &&
+        request.resource.size > 0 &&
+        request.resource.size <= maxBytes &&
+        isSafeFileName() &&
+        hasValidOwnerMetadata() &&
+        isImageContentType();
+    }
+
+    function isAllowedAudioAsset(maxBytes) {
+      return request.resource != null &&
+        request.resource.size > 0 &&
+        request.resource.size <= maxBytes &&
+        isSafeFileName() &&
+        hasValidOwnerMetadata() &&
+        isAudioContentType();
+    }
+
+    // =========================================================================
+    // 1. MULTI-TEAM ISOLATED WORKSPACES: teams/{teamId}/...
+    // =========================================================================
+
+    match /teams/{teamId}/workspace_files/{allPaths=**} {
+      allow read: if isActiveTeamMember(teamId);
+      allow create: if isActiveTeamMember(teamId) &&
+        teamIsApproved(teamId) &&
+        isAllowedTeamAsset(100 * 1024 * 1024);
+      allow update: if false;
+      allow delete: if isTeamManager(teamId) ||
+        (isActiveTeamMember(teamId) && isUploaderOwner());
+    }
+
+    match /teams/{teamId}/rooms_attachments/{roomId}/audio/{fileName} {
+      allow read: if isActiveTeamMember(teamId);
+      allow create: if isActiveTeamMember(teamId) &&
+        teamIsApproved(teamId) &&
+        isValidId(roomId) &&
+        isAllowedAudioAsset(25 * 1024 * 1024);
+      allow update: if false;
+      allow delete: if isTeamManager(teamId) ||
+        (isActiveTeamMember(teamId) && isUploaderOwner());
+    }
+
+    match /teams/{teamId}/rooms_attachments/{roomId}/{fileName} {
+      allow read: if isActiveTeamMember(teamId);
+      allow create: if isActiveTeamMember(teamId) &&
+        teamIsApproved(teamId) &&
+        isValidId(roomId) &&
+        isAllowedTeamAsset(100 * 1024 * 1024);
+      allow update: if false;
+      allow delete: if isTeamManager(teamId) ||
+        (isActiveTeamMember(teamId) && isUploaderOwner());
+    }
+
+    match /teams/{teamId}/ideas_attachments/{roomId}/{fileName} {
+      allow read: if isActiveTeamMember(teamId);
+      allow create: if isActiveTeamMember(teamId) &&
+        teamIsApproved(teamId) &&
+        isAllowedTeamAsset(100 * 1024 * 1024);
+      allow update: if false;
+      allow delete: if isTeamManager(teamId) ||
+        (isActiveTeamMember(teamId) && isUploaderOwner());
+    }
+
+    match /teams/{teamId}/task_attachments/{allPaths=**} {
+      allow read: if isActiveTeamMember(teamId);
+      allow create: if isActiveTeamMember(teamId) &&
+        teamIsApproved(teamId) &&
+        isAllowedTeamAsset(100 * 1024 * 1024);
+      allow update: if false;
+      allow delete: if isTeamManager(teamId) ||
+        (isActiveTeamMember(teamId) && isUploaderOwner());
+    }
+
+    match /teams/{teamId}/robot_lab/covers/{fileName} {
+      allow read: if isActiveTeamMember(teamId);
+      allow create: if isActiveTeamMember(teamId) &&
+        teamIsApproved(teamId) &&
+        isAllowedImageAsset(15 * 1024 * 1024);
+      allow update: if false;
+      allow delete: if isTeamManager(teamId) ||
+        (isActiveTeamMember(teamId) && isUploaderOwner());
+    }
+
+    match /teams/{teamId}/robot_lab/{allPaths=**} {
+      allow read: if isActiveTeamMember(teamId);
+      allow create: if isActiveTeamMember(teamId) &&
+        teamIsApproved(teamId) &&
+        isAllowedTeamAsset(100 * 1024 * 1024);
+      allow update: if false;
+      allow delete: if isTeamManager(teamId) ||
+        (isActiveTeamMember(teamId) && isUploaderOwner());
+    }
+
+    match /teams/{teamId}/inventory_photos/{allPaths=**} {
+      allow read: if isActiveTeamMember(teamId);
+      allow create: if isActiveTeamMember(teamId) &&
+        teamIsApproved(teamId) &&
+        isAllowedImageAsset(15 * 1024 * 1024);
+      allow update: if false;
+      allow delete: if isTeamManager(teamId) ||
+        (isActiveTeamMember(teamId) && isUploaderOwner());
+    }
+
+    match /teams/{teamId}/voice_notes/{allPaths=**} {
+      allow read: if isActiveTeamMember(teamId);
+      allow create: if isActiveTeamMember(teamId) &&
+        teamIsApproved(teamId) &&
+        isAllowedAudioAsset(25 * 1024 * 1024);
+      allow update: if false;
+      allow delete: if isTeamManager(teamId) ||
+        (isActiveTeamMember(teamId) && isUploaderOwner());
+    }
+
+    match /teams/{teamId}/team_logos/{allPaths=**} {
+      allow read: if isAuthenticated() && (
+        isActiveTeamMember(teamId) ||
+        teamIsApproved(teamId) ||
+        isFounderEmail()
+      );
+      allow create: if isTeamManager(teamId) &&
+        isAllowedImageAsset(5 * 1024 * 1024);
+      allow update: if false;
+      allow delete: if isTeamManager(teamId) || isFounderEmail();
+    }
+
+    // =========================================================================
+    // 2. TEAM LOGO UPLOADS BY AUTHENTICATED TEAM CREATORS / MANAGERS
+    // =========================================================================
+    match /team_logos/{fileName} {
+      allow read: if isAuthenticated();
+      allow create: if isActiveUser() &&
+        isAllowedImageAsset(5 * 1024 * 1024);
+      allow update: if false;
+      allow delete: if isAuthenticated() && (isUploaderOwner() || isFounderEmail());
+    }
+
+    // =========================================================================
+    // 3. LEGACY BLACKSEA ROBOTICS PATHS (STRICTLY NON-PUBLIC, BSR MEMBERS ONLY)
+    // =========================================================================
+    match /workspace_files/{allPaths=**} {
+      allow read: if isActiveTeamMember('blacksea_robotics');
+      allow create: if isActiveTeamMember('blacksea_robotics') &&
+        teamIsApproved('blacksea_robotics') &&
+        isAllowedTeamAsset(100 * 1024 * 1024);
+      allow update: if false;
+      allow delete: if isTeamManager('blacksea_robotics') ||
+        (isActiveTeamMember('blacksea_robotics') && isUploaderOwner());
+    }
+
+    match /rooms_attachments/{roomId}/audio/{fileName} {
+      allow read: if isActiveTeamMember('blacksea_robotics');
+      allow create: if isActiveTeamMember('blacksea_robotics') &&
+        teamIsApproved('blacksea_robotics') &&
+        isValidId(roomId) &&
+        isAllowedAudioAsset(25 * 1024 * 1024);
+      allow update: if false;
+      allow delete: if isTeamManager('blacksea_robotics') ||
+        (isActiveTeamMember('blacksea_robotics') && isUploaderOwner());
+    }
+
+    match /rooms_attachments/{roomId}/{fileName} {
+      allow read: if isActiveTeamMember('blacksea_robotics');
+      allow create: if isActiveTeamMember('blacksea_robotics') &&
+        teamIsApproved('blacksea_robotics') &&
+        isValidId(roomId) &&
+        isAllowedTeamAsset(100 * 1024 * 1024);
+      allow update: if false;
+      allow delete: if isTeamManager('blacksea_robotics') ||
+        (isActiveTeamMember('blacksea_robotics') && isUploaderOwner());
+    }
+
+    match /ideas_attachments/{roomId}/{fileName} {
+      allow read: if isActiveTeamMember('blacksea_robotics');
+      allow create: if isActiveTeamMember('blacksea_robotics') &&
+        teamIsApproved('blacksea_robotics') &&
+        isAllowedTeamAsset(100 * 1024 * 1024);
+      allow update: if false;
+      allow delete: if isTeamManager('blacksea_robotics') ||
+        (isActiveTeamMember('blacksea_robotics') && isUploaderOwner());
+    }
+
+    match /voice_notes/{allPaths=**} {
+      allow read: if isActiveTeamMember('blacksea_robotics');
+      allow create: if isActiveTeamMember('blacksea_robotics') &&
+        teamIsApproved('blacksea_robotics') &&
+        isAllowedAudioAsset(25 * 1024 * 1024);
+      allow update: if false;
+      allow delete: if isTeamManager('blacksea_robotics') ||
+        (isActiveTeamMember('blacksea_robotics') && isUploaderOwner());
+    }
+
+    match /task_attachments/{allPaths=**} {
+      allow read: if isActiveTeamMember('blacksea_robotics');
+      allow create: if isActiveTeamMember('blacksea_robotics') &&
+        teamIsApproved('blacksea_robotics') &&
+        isAllowedTeamAsset(100 * 1024 * 1024);
+      allow update: if false;
+      allow delete: if isTeamManager('blacksea_robotics') ||
+        (isActiveTeamMember('blacksea_robotics') && isUploaderOwner());
+    }
+
+    match /robot_lab/covers/{fileName} {
+      allow read: if isActiveTeamMember('blacksea_robotics');
+      allow create: if isActiveTeamMember('blacksea_robotics') &&
+        teamIsApproved('blacksea_robotics') &&
+        isAllowedImageAsset(15 * 1024 * 1024);
+      allow update: if false;
+      allow delete: if isTeamManager('blacksea_robotics') ||
+        (isActiveTeamMember('blacksea_robotics') && isUploaderOwner());
+    }
+
+    match /robot_lab/{allPaths=**} {
+      allow read: if isActiveTeamMember('blacksea_robotics');
+      allow create: if isActiveTeamMember('blacksea_robotics') &&
+        teamIsApproved('blacksea_robotics') &&
+        isAllowedTeamAsset(100 * 1024 * 1024);
+      allow update: if false;
+      allow delete: if isTeamManager('blacksea_robotics') ||
+        (isActiveTeamMember('blacksea_robotics') && isUploaderOwner());
+    }
+
+    match /inventory_photos/{allPaths=**} {
+      allow read: if isActiveTeamMember('blacksea_robotics');
+      allow create: if isActiveTeamMember('blacksea_robotics') &&
+        teamIsApproved('blacksea_robotics') &&
+        isAllowedImageAsset(15 * 1024 * 1024);
+      allow update: if false;
+      allow delete: if isTeamManager('blacksea_robotics') ||
+        (isActiveTeamMember('blacksea_robotics') && isUploaderOwner());
+    }
+
+    // Default Deny
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

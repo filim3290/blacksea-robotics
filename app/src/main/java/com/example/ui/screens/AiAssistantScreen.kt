@@ -1,7 +1,12 @@
 package com.example.ui.screens
 
+import android.net.Uri
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -12,6 +17,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -24,8 +30,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.NoteAdd
 import androidx.compose.material3.AssistChip
@@ -37,6 +45,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -48,10 +57,14 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -61,11 +74,14 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.ai.AiAssistantViewModel
 import com.example.ai.AiChatMessage
 import com.example.ai.AiUiState
+import com.example.ai.SelectedAiImage
 import com.example.ai.buildTeamContextSummary
+import com.example.ai.decodeAndScaleAiBitmap
 import com.example.data.WorkspaceRepository
 import com.example.model.InventoryItem
 import com.example.model.PLATFORM_MAIN_TEAM_ID
 import com.example.model.RobotProject
+import com.example.model.SharedProjectFile
 import com.example.model.TeamAnnouncement
 import com.example.model.TeamCalendarEvent
 import com.example.model.TeamCompetition
@@ -74,6 +90,8 @@ import com.example.model.TeamTask
 import com.example.model.UserProfile
 import com.example.ui.theme.blackseaColors
 import com.example.util.sanitizeUserErrorMessage
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 
 @Composable
 fun AiAssistantScreen(
@@ -90,6 +108,7 @@ fun AiAssistantScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val ext = MaterialTheme.blackseaColors
     val teamId = activeTeam.id.ifBlank { PLATFORM_MAIN_TEAM_ID }
     val actorName = currentUserProfile?.getFullName()?.ifBlank { "Takım Üyesi" } ?: "Takım Üyesi"
@@ -100,10 +119,47 @@ fun AiAssistantScreen(
 
     val uiState by aiViewModel.uiState.collectAsState()
     val messages by aiViewModel.messages.collectAsState()
+    val attachedImage by aiViewModel.attachedImage.collectAsState()
     val listState = rememberLazyListState()
 
     var inputText by remember { mutableStateOf("") }
     var draftMode by remember { mutableStateOf(false) }
+
+    val imagePickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            scope.launch {
+                try {
+                    val (label, _) = workspaceRepo.baseRepo.queryFileMetadata(context, uri)
+                    val decoded = decodeAndScaleAiBitmap(context, uri)
+                    decoded.onSuccess { (bitmap, sizeBytes) ->
+                        aiViewModel.setAttachedImage(
+                            SelectedAiImage(
+                                bitmap = bitmap,
+                                label = label.ifBlank { "Görsel" },
+                                sizeBytes = sizeBytes
+                            )
+                        )
+                    }.onFailure { err ->
+                        Toast.makeText(
+                            context,
+                            err.message ?: "Görsel yüklenemedi.",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (e: Exception) {
+                    Toast.makeText(
+                        context,
+                        sanitizeUserErrorMessage(e, "Görsel işlenemedi."),
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
+        }
+    }
 
     val teamContext = remember(
         activeTeam,
@@ -300,6 +356,14 @@ fun AiAssistantScreen(
                             ) {
                                 Icon(Icons.Default.ErrorOutline, contentDescription = null, tint = ext.dangerText)
                                 Text(st.message, fontSize = 12.sp, color = ext.dangerText, modifier = Modifier.weight(1f))
+                                if (aiViewModel.canRetry()) {
+                                    TextButton(
+                                        onClick = { aiViewModel.retryLastPrompt() },
+                                        modifier = Modifier.testTag("ai_retry_btn")
+                                    ) {
+                                        Text("Tekrar Dene", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                }
                                 TextButton(onClick = { aiViewModel.clearError() }) {
                                     Text("Kapat", fontSize = 11.sp)
                                 }
@@ -317,51 +381,133 @@ fun AiAssistantScreen(
             color = MaterialTheme.colorScheme.surface,
             shadowElevation = 6.dp
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                OutlinedTextField(
-                    value = inputText,
-                    onValueChange = { inputText = it },
-                    placeholder = {
-                        Text(
-                            text = if (draftMode) "Oluşturulacak görev, etkinlik veya projeyi yazın..." else "${activeTeam.name} asistanına sor...",
-                            fontSize = 13.sp
-                        )
-                    },
-                    maxLines = 3,
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("ai_prompt_input")
-                )
-                Surface(
-                    shape = CircleShape,
-                    color = if (inputText.isNotBlank() && !isBusy) ext.accentBlueSolid else MaterialTheme.colorScheme.surfaceVariant,
-                    modifier = Modifier.size(48.dp),
-                    onClick = {
-                        val clean = inputText.trim()
-                        if (clean.isNotBlank() && !isBusy) {
-                            inputText = ""
-                            aiViewModel.askAssistant(
-                                prompt = clean,
-                                teamContext = teamContext,
-                                generateDraft = draftMode
+            Column(modifier = Modifier.fillMaxWidth()) {
+                val selectedImg = attachedImage
+                if (selectedImg != null) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = ext.accentBlueContainer.copy(alpha = 0.55f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 12.dp, end = 12.dp, top = 8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Image(
+                                bitmap = selectedImg.bitmap.asImageBitmap(),
+                                contentDescription = "Seçilen Görsel Önizleme",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .clip(RoundedCornerShape(8.dp))
                             )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = selectedImg.label,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1
+                                )
+                                val sizeLabel = SharedProjectFile(fileSize = selectedImg.sizeBytes).getFormattedSize()
+                                Text(
+                                    text = "Görsel analiz için hazır${if (sizeLabel.isNotBlank()) " · $sizeLabel" else ""}",
+                                    fontSize = 10.5.sp,
+                                    color = ext.textSecondary
+                                )
+                            }
+                            IconButton(
+                                onClick = { aiViewModel.clearAttachedImage() },
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("ai_clear_image_btn")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = "Görseli Kaldır",
+                                    tint = ext.dangerText,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
                         }
                     }
+                }
+
+                val canSend = (inputText.isNotBlank() || selectedImg != null) && !isBusy
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
+                    IconButton(
+                        onClick = {
+                            if (!isBusy) {
+                                imagePickerLauncher.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                )
+                            }
+                        },
+                        enabled = !isBusy,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("ai_attach_image_btn")
+                    ) {
                         Icon(
-                            imageVector = Icons.AutoMirrored.Filled.Send,
-                            contentDescription = "Gönder",
-                            tint = if (inputText.isNotBlank() && !isBusy) Color.White else ext.textMuted,
-                            modifier = Modifier.size(20.dp)
+                            imageVector = Icons.Default.AddPhotoAlternate,
+                            contentDescription = "Fotoğraf veya Devre Şeması Ekle",
+                            tint = if (selectedImg != null) ext.accentBlue else ext.textSecondary
                         )
+                    }
+                    OutlinedTextField(
+                        value = inputText,
+                        onValueChange = { inputText = it },
+                        placeholder = {
+                            Text(
+                                text = when {
+                                    selectedImg != null -> "Görsel hakkında sorunu yaz (veya doğrudan gönder)..."
+                                    draftMode -> "Oluşturulacak görev, etkinlik veya projeyi yazın..."
+                                    else -> "${activeTeam.name} asistanına sor..."
+                                },
+                                fontSize = 13.sp
+                            )
+                        },
+                        maxLines = 3,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("ai_prompt_input")
+                    )
+                    Surface(
+                        shape = CircleShape,
+                        color = if (canSend) ext.accentBlueSolid else MaterialTheme.colorScheme.surfaceVariant,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("ai_send_btn"),
+                        onClick = {
+                            val clean = inputText.trim()
+                            if (canSend) {
+                                inputText = ""
+                                aiViewModel.askAssistant(
+                                    prompt = clean,
+                                    teamContext = teamContext,
+                                    generateDraft = draftMode,
+                                    attachedBitmap = selectedImg?.bitmap
+                                )
+                            }
+                        }
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.Send,
+                                contentDescription = "Gönder",
+                                tint = if (canSend) Color.White else ext.textMuted,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -390,6 +536,17 @@ private fun AiMessageBubble(
             Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (!message.isUser) {
                     Text("Yapay Zekâ Çıktısı • Doğrulayarak Kullanın", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = ext.accentBlue)
+                }
+                if (message.imageBitmap != null) {
+                    Image(
+                        bitmap = message.imageBitmap.asImageBitmap(),
+                        contentDescription = "Eklenen Görsel",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 180.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                    )
                 }
                 Text(
                     text = message.text,

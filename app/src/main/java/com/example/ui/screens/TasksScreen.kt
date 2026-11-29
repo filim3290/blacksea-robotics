@@ -1,6 +1,10 @@
 package com.example.ui.screens
 
+import android.net.Uri
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -29,6 +33,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Assignment
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.CalendarToday
 import androidx.compose.material.icons.filled.CheckCircle
@@ -38,6 +43,7 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.PrecisionManufacturing
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material.icons.filled.ViewAgenda
 import androidx.compose.material.icons.filled.ViewList
 import androidx.compose.material.icons.filled.Warning
@@ -67,6 +73,7 @@ import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -84,9 +91,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.example.data.BlackseaRepository
 import com.example.data.WorkspaceRepository
 import com.example.model.PLATFORM_MAIN_TEAM_ID
 import com.example.model.RobotProject
+import com.example.model.SharedProjectFile
 import com.example.model.TeamInfo
 import com.example.model.TeamMembership
 import com.example.model.TeamTask
@@ -94,6 +103,9 @@ import com.example.model.TeamTaskPriority
 import com.example.model.TeamTaskStatus
 import com.example.model.TeamType
 import com.example.model.UserProfile
+import com.example.ui.components.FileUploadProgressDialog
+import com.example.ui.components.InAppFileViewerDialog
+import com.example.ui.components.SharedFileCard
 import com.example.ui.components.TeamBadge
 import com.example.ui.theme.blackseaColors
 import com.example.util.sanitizeUserErrorMessage
@@ -396,14 +408,22 @@ fun TasksScreen(
     }
 
     if (showTaskFormDialog) {
+        val storagePrefix = if (teamId == PLATFORM_MAIN_TEAM_ID) "" else "teams/$teamId/"
         EnhancedTaskFormDialog(
             existingTask = editingTask,
             members = approvedMembers,
             projects = projects,
+            baseRepo = workspaceRepo.baseRepo,
+            storagePrefix = storagePrefix,
             onDismiss = { showTaskFormDialog = false },
-            onSave = { title, desc, subTeam, prio, status, assigneeIds, assigneeNames, projId, projName, dueMs, dueText, attName, attUrl ->
+            onSave = { title, desc, subTeam, prio, status, assigneeIds, assigneeNames, projId, projName, dueMs, dueText, attName, attUrl, attType, attStoragePath, attSize ->
                 scope.launch {
                     try {
+                        val effectiveType = when {
+                            attType.isNotBlank() -> attType
+                            attUrl.isNotBlank() -> "link"
+                            else -> ""
+                        }
                         val res = if (editingTask == null) {
                             workspaceRepo.baseRepo.addTeamTask(
                                 teamId = teamId,
@@ -421,7 +441,9 @@ fun TasksScreen(
                                 dueDateMs = dueMs,
                                 attachmentUrl = attUrl,
                                 attachmentName = attName,
-                                attachmentType = if (attUrl.isNotBlank()) "link" else ""
+                                attachmentType = effectiveType,
+                                attachmentStoragePath = attStoragePath,
+                                attachmentSize = attSize
                             )
                         } else {
                             workspaceRepo.updateTeamTaskFull(
@@ -441,7 +463,9 @@ fun TasksScreen(
                                 dueDateText = dueText,
                                 attachmentUrl = attUrl,
                                 attachmentName = attName,
-                                attachmentType = if (attUrl.isNotBlank()) "link" else "",
+                                attachmentType = effectiveType,
+                                attachmentStoragePath = attStoragePath,
+                                attachmentSize = attSize,
                                 actorName = actorName,
                                 teamName = activeTeam.name
                             ).map { editingTask!!.id }
@@ -669,6 +693,8 @@ private fun EnhancedTaskFormDialog(
     existingTask: TeamTask?,
     members: List<TeamMembership>,
     projects: List<RobotProject>,
+    baseRepo: BlackseaRepository,
+    storagePrefix: String,
     onDismiss: () -> Unit,
     onSave: (
         title: String,
@@ -683,9 +709,14 @@ private fun EnhancedTaskFormDialog(
         dueDateMs: Long,
         dueDateText: String,
         attachmentName: String,
-        attachmentUrl: String
+        attachmentUrl: String,
+        attachmentType: String,
+        attachmentStoragePath: String,
+        attachmentSize: Long
     ) -> Unit
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val ext = MaterialTheme.blackseaColors
     val dateFmt = remember { SimpleDateFormat("dd MMM yyyy", Locale.forLanguageTag("tr-TR")) }
     var title by remember { mutableStateOf(existingTask?.title.orEmpty()) }
@@ -699,8 +730,49 @@ private fun EnhancedTaskFormDialog(
     var dueDateText by remember { mutableStateOf(existingTask?.dueDateText.orEmpty()) }
     var attachmentName by remember { mutableStateOf(existingTask?.attachmentName.orEmpty()) }
     var attachmentUrl by remember { mutableStateOf(existingTask?.attachmentUrl.orEmpty()) }
+    var attachmentType by remember { mutableStateOf(existingTask?.attachmentType.orEmpty()) }
+    var attachmentStoragePath by remember { mutableStateOf(existingTask?.attachmentStoragePath.orEmpty()) }
+    var attachmentSize by remember { mutableLongStateOf(existingTask?.attachmentSize ?: 0L) }
     var showDatePicker by remember { mutableStateOf(false) }
     var isSaving by remember { mutableStateOf(false) }
+
+    var pickedUri by remember { mutableStateOf<Uri?>(null) }
+    var pickedName by remember { mutableStateOf("") }
+    var pickedType by remember { mutableStateOf("doc") }
+    var pickedSizeFormatted by remember { mutableStateOf("") }
+    var showUploadModal by remember { mutableStateOf(false) }
+    var isUploading by remember { mutableStateOf(false) }
+    var uploadProgress by remember { mutableIntStateOf(0) }
+    var uploadErrorMessage by remember { mutableStateOf<String?>(null) }
+
+    fun handlePickedUri(uri: Uri) {
+        pickedUri = uri
+        val (name, size) = baseRepo.queryFileMetadata(context, uri)
+        val mime = try { context.contentResolver.getType(uri) } catch (_: Exception) { null }
+        pickedName = name
+        pickedType = baseRepo.detectFileType(name, mime)
+        pickedSizeFormatted = SharedProjectFile(fileSize = size).getFormattedSize().ifBlank { "$size B" }
+        uploadErrorMessage = if (size > 100L * 1024L * 1024L) {
+            "Dosya boyutu 100 MB sınırını aşıyor."
+        } else {
+            null
+        }
+        uploadProgress = 0
+        isUploading = false
+        showUploadModal = true
+    }
+
+    val visualMediaLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri: Uri? ->
+        if (uri != null) handlePickedUri(uri)
+    }
+
+    val filePickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent()
+    ) { uri: Uri? ->
+        if (uri != null) handlePickedUri(uri)
+    }
 
     val subTeams = listOf(
         TeamType.GENERAL.displayName,
@@ -852,6 +924,95 @@ private fun EnhancedTaskFormDialog(
                     }
                 }
 
+                Text("Cihazdan Ek Yükle veya Link Gir", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = ext.textSecondary)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            visualMediaLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
+                            )
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("task_pick_media_btn"),
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Icon(Icons.Default.AddPhotoAlternate, contentDescription = "Fotoğraf veya Video Seç", modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Foto / Video", fontSize = 12.sp)
+                    }
+                    OutlinedButton(
+                        onClick = { filePickerLauncher.launch("*/*") },
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("task_pick_file_btn"),
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Icon(Icons.Default.UploadFile, contentDescription = "Cihazdan Dosya Seç", modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Dosya Seç", fontSize = 12.sp)
+                    }
+                }
+
+                if (attachmentUrl.isNotBlank() || attachmentStoragePath.isNotBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = ext.accentBlueContainer.copy(alpha = 0.55f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Default.AttachFile, contentDescription = null, tint = ext.accentBlue, modifier = Modifier.size(16.dp))
+                                Column {
+                                    Text(
+                                        text = attachmentName.ifBlank { "Görev Eki" },
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    val sizeLabel = SharedProjectFile(fileSize = attachmentSize).getFormattedSize()
+                                    if (sizeLabel.isNotBlank() || attachmentType.isNotBlank()) {
+                                        Text(
+                                            text = listOfNotNull(
+                                                attachmentType.uppercase().takeIf { it.isNotBlank() },
+                                                sizeLabel.takeIf { it.isNotBlank() }
+                                            ).joinToString(" · "),
+                                            fontSize = 10.5.sp,
+                                            color = ext.textSecondary
+                                        )
+                                    }
+                                }
+                            }
+                            IconButton(
+                                onClick = {
+                                    attachmentName = ""
+                                    attachmentUrl = ""
+                                    attachmentType = ""
+                                    attachmentStoragePath = ""
+                                    attachmentSize = 0L
+                                },
+                                modifier = Modifier.size(48.dp).testTag("task_clear_attachment_btn")
+                            ) {
+                                Icon(Icons.Default.Close, contentDescription = "Eki Kaldır", tint = ext.dangerText, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    }
+                }
+
                 OutlinedTextField(
                     value = attachmentName,
                     onValueChange = { attachmentName = it },
@@ -862,7 +1023,14 @@ private fun EnhancedTaskFormDialog(
                 )
                 OutlinedTextField(
                     value = attachmentUrl,
-                    onValueChange = { attachmentUrl = it },
+                    onValueChange = {
+                        attachmentUrl = it
+                        if (attachmentStoragePath.isNotBlank()) {
+                            attachmentStoragePath = ""
+                            attachmentType = if (it.isNotBlank()) "link" else ""
+                            attachmentSize = 0L
+                        }
+                    },
                     label = { Text("Ek Link URL (Drive, GitHub vb.)") },
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
@@ -899,7 +1067,10 @@ private fun EnhancedTaskFormDialog(
                                 dueDateMs,
                                 dueDateText.trim(),
                                 attachmentName.trim(),
-                                attachmentUrl.trim()
+                                attachmentUrl.trim(),
+                                attachmentType.trim(),
+                                attachmentStoragePath.trim(),
+                                attachmentSize
                             )
                         },
                         enabled = !isSaving && title.trim().length >= 2,
@@ -914,6 +1085,52 @@ private fun EnhancedTaskFormDialog(
                 }
             }
         }
+    }
+
+    if (showUploadModal && pickedUri != null) {
+        FileUploadProgressDialog(
+            fileName = pickedName,
+            fileSizeFormatted = pickedSizeFormatted,
+            fileType = pickedType,
+            previewUri = pickedUri,
+            isUploading = isUploading,
+            uploadProgress = uploadProgress,
+            errorMessage = uploadErrorMessage,
+            onCancel = {
+                showUploadModal = false
+                pickedUri = null
+            },
+            onConfirmUpload = {
+                val uri = pickedUri ?: return@FileUploadProgressDialog
+                scope.launch {
+                    isUploading = true
+                    uploadErrorMessage = null
+                    try {
+                        val res = baseRepo.uploadFile(
+                            context = context,
+                            uri = uri,
+                            folder = "${storagePrefix}task_attachments",
+                            onProgress = { prog -> uploadProgress = prog }
+                        )
+                        attachmentName = res.fileName
+                        attachmentUrl = res.downloadUrl
+                        attachmentType = res.fileType
+                        attachmentStoragePath = res.remoteStoragePath.ifBlank { res.storagePath }
+                        attachmentSize = res.fileSize
+                        isUploading = false
+                        showUploadModal = false
+                        pickedUri = null
+                        Toast.makeText(context, "Görev eki yüklendi!", Toast.LENGTH_SHORT).show()
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (e: Exception) {
+                        isUploading = false
+                        uploadErrorMessage = sanitizeUserErrorMessage(e, "Dosya yüklenemedi.")
+                    }
+                }
+            },
+            onRetry = { uploadErrorMessage = null }
+        )
     }
 
     if (showDatePicker) {
@@ -968,6 +1185,7 @@ private fun TaskDetailDialog(
     var commentInput by remember { mutableStateOf("") }
     var isSendingComment by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
+    var previewFile by remember { mutableStateOf<SharedProjectFile?>(null) }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -1081,30 +1299,55 @@ private fun TaskDetailDialog(
                         )
                     }
 
-                    if (task.attachmentUrl.isNotBlank() || task.attachmentName.isNotBlank()) {
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = ext.accentBlueContainer.copy(alpha = 0.6f),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable(enabled = task.attachmentUrl.startsWith("http")) {
-                                    try {
-                                        uriHandler.openUri(task.attachmentUrl)
-                                    } catch (_: Exception) {
-                                        Toast.makeText(context, "Bağlantı açılamadı.", Toast.LENGTH_SHORT).show()
+                    if (task.attachmentUrl.isNotBlank() || task.attachmentName.isNotBlank() || task.attachmentStoragePath.isNotBlank()) {
+                        val isUploadedAttachment = task.attachmentStoragePath.isNotBlank() ||
+                            (task.attachmentType.isNotBlank() && !task.attachmentType.equals("link", ignoreCase = true)) ||
+                            task.attachmentUrl.startsWith("data:", ignoreCase = true)
+                        if (isUploadedAttachment) {
+                            val sharedAttachment = remember(task) {
+                                SharedProjectFile(
+                                    id = "task_${task.id}",
+                                    teamId = teamId,
+                                    uploadedById = task.createdById,
+                                    uploadedByName = task.createdByName,
+                                    uploadedByTeam = task.subTeam,
+                                    fileName = task.attachmentName.ifBlank { "Görev Eki" },
+                                    fileType = task.attachmentType.ifBlank { "doc" },
+                                    fileSize = task.attachmentSize,
+                                    downloadUrl = task.attachmentUrl,
+                                    storagePath = task.attachmentStoragePath
+                                )
+                            }
+                            SharedFileCard(
+                                file = sharedAttachment,
+                                onOpenFile = { previewFile = it },
+                                onDownloadFile = { previewFile = it }
+                            )
+                        } else {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = ext.accentBlueContainer.copy(alpha = 0.6f),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable(enabled = task.attachmentUrl.startsWith("http")) {
+                                        try {
+                                            uriHandler.openUri(task.attachmentUrl)
+                                        } catch (_: Exception) {
+                                            Toast.makeText(context, "Bağlantı açılamadı.", Toast.LENGTH_SHORT).show()
+                                        }
                                     }
-                                }
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Icon(Icons.Default.AttachFile, contentDescription = null, tint = ext.accentBlue, modifier = Modifier.size(16.dp))
-                                Column {
-                                    Text(task.attachmentName.ifBlank { "Ek Bağlantı" }, fontSize = 12.sp, fontWeight = FontWeight.Bold, color = ext.accentBlue)
-                                    if (task.attachmentUrl.isNotBlank()) {
-                                        Text(task.attachmentUrl, fontSize = 11.sp, color = ext.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Row(
+                                    modifier = Modifier.padding(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(Icons.Default.AttachFile, contentDescription = null, tint = ext.accentBlue, modifier = Modifier.size(16.dp))
+                                    Column {
+                                        Text(task.attachmentName.ifBlank { "Ek Bağlantı" }, fontSize = 12.sp, fontWeight = FontWeight.Bold, color = ext.accentBlue)
+                                        if (task.attachmentUrl.isNotBlank()) {
+                                            Text(task.attachmentUrl, fontSize = 11.sp, color = ext.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        }
                                     }
                                 }
                             }
@@ -1225,6 +1468,13 @@ private fun TaskDetailDialog(
             dismissButton = {
                 TextButton(onClick = { confirmDelete = false }) { Text("Vazgeç") }
             }
+        )
+    }
+
+    if (previewFile != null) {
+        InAppFileViewerDialog(
+            file = previewFile!!,
+            onDismiss = { previewFile = null }
         )
     }
 }

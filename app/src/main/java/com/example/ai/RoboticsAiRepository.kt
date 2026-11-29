@@ -1,5 +1,9 @@
 package com.example.ai
 
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
 import com.example.model.AiDraftAction
 import com.example.model.CalendarEventType
 import com.example.model.CompetitionPrepStage
@@ -19,13 +23,18 @@ import com.google.firebase.ai.ai
 import com.google.firebase.ai.type.Schema
 import com.google.firebase.ai.type.content
 import com.google.firebase.ai.type.generationConfig
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.max
+import kotlin.math.roundToInt
 
 /**
  * Parses Gemini structured JSON output directly into [AiDraftAction].
@@ -116,6 +125,90 @@ fun buildTeamContextSummary(
     }
 }
 
+const val AI_IMAGE_MAX_BYTES = 5 * 1024 * 1024
+const val AI_IMAGE_MAX_DIMENSION = 1280
+
+/**
+ * Pure validation check for Gemini multimodal image attachments.
+ * Returns null if valid, or a Turkish user-friendly error message otherwise.
+ */
+fun validateAiAttachmentImage(byteCount: Long, mimeType: String?): String? {
+    val cleanMime = mimeType?.trim()?.lowercase(Locale.ROOT).orEmpty()
+    if (cleanMime.isNotBlank() && !cleanMime.startsWith("image/")) {
+        return "Yalnızca görsel dosyaları (JPEG, PNG, WebP) eklenebilir."
+    }
+    if (byteCount == 0L) {
+        return "Seçilen görsel boş veya okunamadı."
+    }
+    if (byteCount > AI_IMAGE_MAX_BYTES.toLong()) {
+        return "Görsel boyutu 5 MB sınırını aşıyor. Daha küçük bir fotoğraf seçin."
+    }
+    return null
+}
+
+suspend fun decodeAndScaleAiBitmap(
+    context: Context,
+    uri: Uri,
+    maxDimension: Int = AI_IMAGE_MAX_DIMENSION
+): Result<Pair<Bitmap, Long>> = withContext(Dispatchers.IO) {
+    try {
+        val mimeType = try { context.contentResolver.getType(uri) } catch (_: Exception) { null }
+        val declaredSize = try {
+            context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length } ?: -1L
+        } catch (_: Exception) {
+            -1L
+        }
+        val earlyError = validateAiAttachmentImage(declaredSize, mimeType)
+        if (earlyError != null) {
+            return@withContext Result.failure(IllegalArgumentException(earlyError))
+        }
+
+        val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        context.contentResolver.openInputStream(uri)?.use { stream ->
+            BitmapFactory.decodeStream(stream, null, boundsOpts)
+        }
+        if (boundsOpts.outWidth <= 0 || boundsOpts.outHeight <= 0) {
+            return@withContext Result.failure(IllegalArgumentException("Seçilen dosya geçerli bir görsel olarak çözümlenemedi."))
+        }
+
+        var sampleSize = 1
+        while ((boundsOpts.outWidth / sampleSize) > maxDimension * 2 ||
+            (boundsOpts.outHeight / sampleSize) > maxDimension * 2
+        ) {
+            sampleSize *= 2
+        }
+
+        val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+        val rawBitmap = context.contentResolver.openInputStream(uri)?.use { stream ->
+            BitmapFactory.decodeStream(stream, null, decodeOpts)
+        } ?: return@withContext Result.failure(IllegalArgumentException("Görsel yüklenemedi."))
+
+        val longest = max(rawBitmap.width, rawBitmap.height)
+        val scaledBitmap = if (longest > maxDimension) {
+            val ratio = maxDimension.toFloat() / longest.toFloat()
+            val targetW = (rawBitmap.width * ratio).roundToInt().coerceAtLeast(1)
+            val targetH = (rawBitmap.height * ratio).roundToInt().coerceAtLeast(1)
+            Bitmap.createScaledBitmap(rawBitmap, targetW, targetH, true).also {
+                if (it !== rawBitmap) rawBitmap.recycle()
+            }
+        } else {
+            rawBitmap
+        }
+
+        val compressedSize = ByteArrayOutputStream().use { out ->
+            scaledBitmap.compress(Bitmap.CompressFormat.JPEG, 85, out)
+            out.size().toLong()
+        }
+        if (compressedSize > AI_IMAGE_MAX_BYTES.toLong()) {
+            scaledBitmap.recycle()
+            return@withContext Result.failure(IllegalArgumentException("Görsel boyutu 5 MB sınırını aşıyor."))
+        }
+        Result.success(scaledBitmap to compressedSize)
+    } catch (e: Exception) {
+        Result.failure(e)
+    }
+}
+
 class RoboticsAiRepository {
 
     companion object {
@@ -185,7 +278,8 @@ class RoboticsAiRepository {
     fun streamReply(
         teamContext: String,
         history: List<Pair<Boolean, String>>,
-        userMessage: String
+        userMessage: String,
+        attachedBitmap: Bitmap? = null
     ): Flow<String> = flow {
         val prompt = buildString {
             appendLine("=== YALNIZCA AKTİF TAKIM VERİLERİ ===")
@@ -200,10 +294,22 @@ class RoboticsAiRepository {
             appendLine()
             appendLine("=== KULLANICI SORUSU ===")
             appendLine(userMessage.trim())
+            if (attachedBitmap != null) {
+                appendLine()
+                appendLine("=== GÖRSEL İNCELEME TALİMATI ===")
+                appendLine("Kullanıcı bir robotik/donanım/şema görseli ekledi. Görseldeki bileşenleri, bağlantıları, olası mekanik/elektronik hataları ve güvenlik noktalarını net Türkçe ile açıkla; emin olmadığın ayrıntılarda varsayım yapma.")
+            }
+        }
+
+        val inputContent = content {
+            if (attachedBitmap != null) {
+                image(attachedBitmap)
+            }
+            text(prompt)
         }
 
         withTimeout(TIMEOUT_MS) {
-            chatModel.generateContentStream(prompt).collect { chunk ->
+            chatModel.generateContentStream(inputContent).collect { chunk ->
                 val part = chunk.text.orEmpty()
                 if (part.isNotEmpty()) {
                     emit(part)
@@ -214,10 +320,11 @@ class RoboticsAiRepository {
 
     suspend fun generateStructuredDraft(
         teamContext: String,
-        userRequest: String
+        userRequest: String,
+        attachedBitmap: Bitmap? = null
     ): AiDraftAction {
         val prompt = """
-            Kullanıcının doğal dildeki isteğini incele ve aktif takım için uygun tek bir aksiyon taslağı JSON üret:
+            Kullanıcının doğal dildeki isteğini (ve varsa eklenen görseli) incele ve aktif takım için uygun tek bir aksiyon taslağı JSON üret:
             - Görev / iş / yapılacak isteniyorsa kind="task"
             - Toplantı / çalışma günü / robot testi / teslim / etkinlik isteniyorsa kind="calendar_event"
             - Yeni robot projesi veya prototip planı isteniyorsa kind="robot_project"
@@ -229,8 +336,15 @@ class RoboticsAiRepository {
             ${userRequest.trim()}
         """.trimIndent()
 
+        val inputContent = content {
+            if (attachedBitmap != null) {
+                image(attachedBitmap)
+            }
+            text(prompt)
+        }
+
         val response = withTimeout(TIMEOUT_MS) {
-            draftModel.generateContent(prompt)
+            draftModel.generateContent(inputContent)
         }
         val jsonText = response.text ?: throw IllegalStateException("Yapay zekâ boş taslak yanıtı döndürdü.")
         return parseAiDraftJson(jsonText)
