@@ -103,7 +103,6 @@ fun ProfileScreen(
     currentUserProfile: UserProfile?,
     activeTeam: TeamInfo? = TeamInfo.mainBlackseaTeam(),
     activeMembership: TeamMembership? = null,
-    isPlatformAdmin: Boolean = false,
     repository: BlackseaRepository? = null,
     updateManager: com.example.update.AppUpdateManager? = null,
     onShowUpdateDialog: (com.example.update.AppReleaseInfo) -> Unit = {},
@@ -139,9 +138,7 @@ fun ProfileScreen(
         }
     }.collectAsState(initial = emptyList())
 
-    val isAdmin = activeMembership?.isManagerInTeam() == true ||
-        (activeTeam != null && currentUserProfile?.isManagerAccount() == true) ||
-        isPlatformAdmin
+    val isAdmin = activeMembership?.isManagerInTeam() == true || currentUserProfile?.isManagerAccount() == true
     val activeSubTeam = activeMembership?.subTeam?.ifBlank { currentUserProfile?.team }
         ?: (currentUserProfile?.team ?: TeamType.GENERAL.displayName)
     val activeRoles = activeMembership?.roles?.ifEmpty { currentUserProfile?.roles.orEmpty() }

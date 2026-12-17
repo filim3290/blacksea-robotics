@@ -90,13 +90,6 @@ class RecentLoginRequiredException : Exception(
     "Güvenlik nedeniyle hesabınızı silmeden önce Google ile oturumunuzu yeniden doğrulamanız gerekiyor."
 )
 
-fun isRecentAuthTimestamp(authTimestamp: Long, nowMs: Long = System.currentTimeMillis()): Boolean {
-    if (authTimestamp <= 0L) return false
-    val authMs = if (authTimestamp < 100_000_000_000L) authTimestamp * 1000L else authTimestamp
-    val elapsedMs = nowMs - authMs
-    return elapsedMs in -60_000L..240_000L
-}
-
 data class FileUploadResult(
     val fileName: String,
     val fileType: String,
@@ -3299,20 +3292,7 @@ class BlackseaRepository(val db: FirebaseFirestore) {
                 return
             }
 
-            // Fallback client cleanup if Cloud Function is not deployed or unreachable.
-            // Verify recent authentication BEFORE mutating/deleting any Firestore documents so a
-            // stale session cannot wipe Firestore data and then fail on Auth.delete()!
-            val tokenResult = currentUser.getIdTokenResult(false).await()
-            if (!isRecentAuthTimestamp(tokenResult.authTimestamp)) {
-                throw RecentLoginRequiredException()
-            }
-
-            val userPhotoStoragePath = try {
-                db.collection("users").document(uid).get().await().getString("photoStoragePath")?.trim().orEmpty()
-            } catch (_: Exception) {
-                ""
-            }
-
+            // Fallback client cleanup if Cloud Function is not deployed or unreachable
             val myMembershipsSnap = try {
                 db.collection("team_memberships")
                     .whereEqualTo("userId", uid)
@@ -3352,38 +3332,6 @@ class BlackseaRepository(val db: FirebaseFirestore) {
             }
 
             try {
-                val watchersSnap = db.collection("team_reopen_watchers")
-                    .whereEqualTo("userId", uid)
-                    .get()
-                    .await()
-                if (!watchersSnap.isEmpty) {
-                    watchersSnap.documents.chunked(450).forEach { chunk ->
-                        val batch = db.batch()
-                        chunk.forEach { batch.delete(it.reference) }
-                        batch.commit().await()
-                    }
-                }
-            } catch (watcherCleanupEx: Exception) {
-                logDebugWarn("Repository", "Self watcher cleanup skipped", watcherCleanupEx)
-            }
-
-            try {
-                val ticketsSnap = db.collection("support_tickets")
-                    .whereEqualTo("userId", uid)
-                    .get()
-                    .await()
-                if (!ticketsSnap.isEmpty) {
-                    ticketsSnap.documents.chunked(450).forEach { chunk ->
-                        val batch = db.batch()
-                        chunk.forEach { batch.delete(it.reference) }
-                        batch.commit().await()
-                    }
-                }
-            } catch (ticketCleanupEx: Exception) {
-                logDebugWarn("Repository", "Self support ticket cleanup skipped", ticketCleanupEx)
-            }
-
-            try {
                 val fcmTokensSnap = db.collection("users").document(uid).collection("fcm_tokens").get().await()
                 if (!fcmTokensSnap.isEmpty) {
                     fcmTokensSnap.documents.chunked(450).forEach { chunk ->
@@ -3408,14 +3356,6 @@ class BlackseaRepository(val db: FirebaseFirestore) {
                 }
             } catch (memCleanupEx: Exception) {
                 logDebugWarn("Repository", "Self membership cleanup skipped", memCleanupEx)
-            }
-
-            if (userPhotoStoragePath.isNotBlank()) {
-                try {
-                    deleteStorageObject(userPhotoStoragePath)
-                } catch (storageEx: Exception) {
-                    logDebugWarn("Repository", "Profile photo storage cleanup skipped", storageEx)
-                }
             }
 
             db.collection("users").document(uid).delete().await()

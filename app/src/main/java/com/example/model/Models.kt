@@ -493,11 +493,6 @@ data class UserProfile(
     }
 
     fun isManagerAccount(): Boolean {
-        if (isTeamContextApplied) {
-            return isSuperAdmin ||
-                role in PredefinedRoles.MANAGEMENT_ROLES ||
-                roles.any { it in PredefinedRoles.MANAGEMENT_ROLES }
-        }
         return isPlatformManagerAccount() ||
             isBlackseaAuthorizedTeacherAccount() ||
             isSuperAdmin ||
@@ -513,18 +508,8 @@ fun UserProfile.withTeamContext(
     teamId: String,
     membership: TeamMembership?
 ): UserProfile {
+    if (membership == null) return this
     val isFounder = isPlatformManagerAccount()
-    if (membership == null) {
-        val hasMainFallback = teamId == PLATFORM_MAIN_TEAM_ID && isFounder
-        return copy(
-            role = if (hasMainFallback) role else "Takım Üyesi",
-            roles = if (hasMainFallback) roles else listOf("Takım Üyesi"),
-            isSuperAdmin = hasMainFallback,
-            isPlatformAdmin = isFounder,
-            isTeamContextApplied = true,
-            activeTeamId = teamId
-        )
-    }
     return copy(
         team = membership.subTeam.ifBlank { team },
         role = membership.role.ifBlank { role },

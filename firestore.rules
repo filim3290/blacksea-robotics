@@ -88,33 +88,11 @@ service cloud.firestore {
       );
     }
 
-    function isLegacyBsrMember() {
-      return !hasMembership('blacksea_robotics', request.auth.uid) && (
-        isBsrAuthorizedTeacherEmail() ||
-        (hasUserDoc() &&
-          userDataIsActive(getUserData()) &&
-          getUserData().get('isPlatformAdmin', false) == false &&
-          (!('activeTeamId' in getUserData()) || getUserData().get('activeTeamId', '') == 'blacksea_robotics'))
-      );
-    }
-
-    function isLegacyBsrManager() {
-      return !hasMembership('blacksea_robotics', request.auth.uid) && (
-        isFounderEmail() ||
-        isBsrAuthorizedTeacherEmail() ||
-        (hasUserDoc() &&
-          userDataIsActive(getUserData()) &&
-          userDataIsManager(getUserData()) &&
-          getUserData().get('isPlatformAdmin', false) == false &&
-          (!('activeTeamId' in getUserData()) || getUserData().get('activeTeamId', '') == 'blacksea_robotics'))
-      );
-    }
-
     function isActiveTeamMember(teamId) {
       return isAuthenticated() && isValidId(teamId) && (
         (hasMembership(teamId, request.auth.uid) &&
           membershipIsActive(getMembership(teamId, request.auth.uid))) ||
-        (teamId == 'blacksea_robotics' && isLegacyBsrMember())
+        (teamId == 'blacksea_robotics' && isActiveUser())
       );
     }
 
@@ -122,7 +100,7 @@ service cloud.firestore {
       return isAuthenticated() && isValidId(teamId) && (
         (hasMembership(teamId, request.auth.uid) &&
           membershipIsManager(getMembership(teamId, request.auth.uid))) ||
-        (teamId == 'blacksea_robotics' && isLegacyBsrManager())
+        (teamId == 'blacksea_robotics' && isManager())
       );
     }
 
@@ -282,12 +260,6 @@ service cloud.firestore {
           (request.resource.data.termsVersion is string && request.resource.data.termsVersion.size() <= 40)) &&
          (!('termsAcceptedAt' in request.resource.data) ||
           (request.resource.data.termsAcceptedAt is timestamp && request.resource.data.termsAcceptedAt <= request.time)) &&
-         (!('activeTeamId' in request.resource.data) ||
-          request.resource.data.activeTeamId == resource.data.get('activeTeamId', '') ||
-          request.resource.data.activeTeamId == '' ||
-          (isValidId(request.resource.data.activeTeamId) &&
-           hasMembership(request.resource.data.activeTeamId, userId) &&
-           membershipIsActive(getMembership(request.resource.data.activeTeamId, userId)))) &&
          (!('privacyAcceptedAt' in request.resource.data) ||
           (request.resource.data.privacyAcceptedAt is timestamp && request.resource.data.privacyAcceptedAt <= request.time)))
       );
@@ -633,7 +605,7 @@ service cloud.firestore {
              request.resource.data.isTeamAdmin == true &&
              request.resource.data.role == 'Yetkili Öğretmen' &&
              !('Yönetici' in request.resource.data.roles)) ||
-            (isLegacyBsrMember() &&
+            (isActiveUser() &&
              request.resource.data.status == 'active' &&
              request.resource.data.role != 'Yönetici' &&
              !('Yönetici' in request.resource.data.roles) &&

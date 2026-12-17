@@ -607,27 +607,18 @@ export const deleteUserAccount = onRequest(
         uid
       );
 
-      // Delete owned Storage objects across all pages cleanly without blocking if bucket is empty
+      // Delete owned Storage objects cleanly without blocking if bucket is empty or has no matches
       try {
         const bucket = storage.bucket();
-        const collectedFiles: Array<{ name: string; ownerId: string }> = [];
-        let pageToken: string | undefined = undefined;
-        do {
-          const [files, nextQuery] = await bucket.getFiles({
-            maxResults: 500,
-            autoPaginate: false,
-            ...(pageToken ? { pageToken } : {})
-          });
-          for (const f of files) {
-            collectedFiles.push({
-              name: f.name,
-              ownerId: typeof f.metadata?.metadata?.ownerId === "string" ? f.metadata.metadata.ownerId : ""
-            });
-          }
-          pageToken = (nextQuery as { pageToken?: string } | undefined)?.pageToken;
-        } while (pageToken);
-
-        const ownedNames = selectOwnedStorageObjectNames(collectedFiles, uid, extraPaths);
+        const [files] = await bucket.getFiles({ maxResults: 500 });
+        const ownedNames = selectOwnedStorageObjectNames(
+          files.map((f) => ({
+            name: f.name,
+            ownerId: typeof f.metadata?.metadata?.ownerId === "string" ? f.metadata.metadata.ownerId : ""
+          })),
+          uid,
+          extraPaths
+        );
         await Promise.allSettled(
           ownedNames.map((fileName) => bucket.file(fileName).delete({ ignoreNotFound: true }))
         );

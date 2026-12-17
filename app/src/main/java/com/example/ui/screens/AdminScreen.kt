@@ -126,7 +126,6 @@ fun AdminScreen(
     repository: BlackseaRepository,
     currentUserProfile: UserProfile?,
     activeTeam: TeamInfo? = TeamInfo.mainBlackseaTeam(),
-    isTeamAdmin: Boolean = false,
     isPlatformAdmin: Boolean = false,
     @Suppress("UNUSED_PARAMETER")
     updateManager: com.example.update.AppUpdateManager? = null,
@@ -143,15 +142,14 @@ fun AdminScreen(
 
     val activeTeamId = activeTeam?.id?.ifBlank { PLATFORM_MAIN_TEAM_ID }.orEmpty()
     val teamDisplayName = activeTeam?.name?.ifBlank { "BlackSea Robotics" } ?: "BlackSea Robotics"
-    val canManageTeam = activeTeam != null && isTeamAdmin
 
-    val teamMembershipsState by remember(canManageTeam, activeTeamId) {
-        if (canManageTeam && activeTeamId.isNotBlank()) repository.observeTeamMemberships(activeTeamId)
+    val teamMembershipsState by remember(activeTeamId) {
+        if (activeTeam != null && activeTeamId.isNotBlank()) repository.observeTeamMemberships(activeTeamId)
         else flowOf<List<TeamMembership>?>(null)
     }.collectAsState(initial = null)
     val teamMemberships = teamMembershipsState.orEmpty()
-    val announcements by remember(canManageTeam, activeTeamId) {
-        if (canManageTeam && activeTeamId.isNotBlank()) repository.observeAnnouncements(activeTeamId)
+    val announcements by remember(activeTeamId) {
+        if (activeTeam != null && activeTeamId.isNotBlank()) repository.observeAnnouncements(activeTeamId)
         else flowOf(emptyList())
     }.collectAsState(initial = emptyList())
 
@@ -179,10 +177,10 @@ fun AdminScreen(
         if (isPlatformAdmin) repository.observeAiReports()
         else flowOf(emptyList())
     }.collectAsState(initial = emptyList())
-    val ugcReports by remember(canManageTeam, activeTeamId, isPlatformAdmin) {
+    val ugcReports by remember(activeTeamId, isPlatformAdmin) {
         when {
+            activeTeam != null && activeTeamId.isNotBlank() -> repository.observeUgcReportsForTeam(activeTeamId)
             isPlatformAdmin -> repository.observeAllUgcReports()
-            canManageTeam && activeTeamId.isNotBlank() -> repository.observeUgcReportsForTeam(activeTeamId)
             else -> flowOf(emptyList())
         }
     }.collectAsState(initial = emptyList())
@@ -241,9 +239,9 @@ fun AdminScreen(
         return (currentUid.isNotBlank() && targetId == currentUid) || isBsrProtectedAccount
     }
 
-    val sections = remember(canManageTeam, isPlatformAdmin) {
+    val sections = remember(activeTeam != null, isPlatformAdmin) {
         buildList {
-            if (canManageTeam) {
+            if (activeTeam != null) {
                 add(AdminSection.MEMBERS)
                 add(AdminSection.APPROVALS)
                 add(AdminSection.BROADCAST)
@@ -256,7 +254,7 @@ fun AdminScreen(
                 add(AdminSection.PLATFORM_TEAMS)
                 add(AdminSection.PLATFORM_USERS)
                 add(AdminSection.PLATFORM_SUPPORT)
-                if (!canManageTeam) {
+                if (activeTeam == null) {
                     add(AdminSection.MODERATION)
                 }
                 add(AdminSection.PLATFORM_AI_REPORTS)
@@ -332,7 +330,7 @@ fun AdminScreen(
                         modifier = Modifier.size(24.dp)
                     )
                     Text(
-                        text = if (canManageTeam) {
+                        text = if (activeTeam != null) {
                             "$teamDisplayName • ${if (isPlatformAdmin) "Yönetici Paneli" else "Yetkili Öğretmen Paneli"}"
                         } else {
                             "BlackSea Robotics • Geliştirici Yönetimi"
@@ -346,7 +344,7 @@ fun AdminScreen(
                 }
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    text = if (canManageTeam) {
+                    text = if (activeTeam != null) {
                         "$teamDisplayName üyelerini, moderasyonu ve duyuruları yönetin."
                     } else {
                         "Tüm platform takımlarını, kullanıcıları, destek taleplerini ve güvenlik raporlarını yönetin."

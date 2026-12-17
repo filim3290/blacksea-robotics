@@ -712,7 +712,6 @@ fun MainScreen(
                                 myTeamApplications = myTeamApplications,
                                 watchedTeamIds = watchedTeamIds,
                                 isAdmin = showAdminTab,
-                                isTeamAdmin = isTeamAdmin,
                                 isPlatformAdmin = isPlatformAdmin,
                                 updateManager = updateManager,
                                 latestRelease = availableUpdate,
@@ -1124,7 +1123,6 @@ private fun ScreenContent(
     myTeamApplications: List<TeamInfo>,
     watchedTeamIds: Set<String>,
     isAdmin: Boolean,
-    isTeamAdmin: Boolean,
     isPlatformAdmin: Boolean,
     updateManager: com.example.update.AppUpdateManager? = null,
     latestRelease: com.example.update.AppReleaseInfo? = null,
@@ -1200,7 +1198,7 @@ private fun ScreenContent(
                     repository = repository,
                     activeTeam = team,
                     currentUserProfile = currentUserProfile,
-                    isManager = isTeamAdmin,
+                    isManager = isAdmin,
                     initialSectionKey = workspaceInitialSection
                 )
             }
@@ -1208,7 +1206,6 @@ private fun ScreenContent(
                 repository = repository,
                 currentUserProfile = currentUserProfile,
                 activeTeam = activeTeam,
-                isTeamAdmin = isTeamAdmin,
                 isPlatformAdmin = isPlatformAdmin,
                 updateManager = updateManager,
                 latestRelease = latestRelease,
@@ -1220,7 +1217,6 @@ private fun ScreenContent(
                 currentUserProfile = currentUserProfile,
                 activeTeam = activeTeam,
                 activeMembership = activeMembership,
-                isPlatformAdmin = isPlatformAdmin,
                 repository = repository,
                 updateManager = updateManager,
                 onShowUpdateDialog = onShowUpdateDialog,

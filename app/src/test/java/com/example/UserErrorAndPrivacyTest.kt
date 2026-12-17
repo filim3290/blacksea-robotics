@@ -3,7 +3,6 @@ package com.example
 import android.content.Context
 import android.content.pm.PackageInstaller
 import androidx.test.core.app.ApplicationProvider
-import com.example.data.isRecentAuthTimestamp
 import com.example.update.AppUpdateManager
 import com.example.update.UpdateInstallReceiver
 import com.example.util.AppMessages
@@ -132,24 +131,5 @@ class UserErrorAndPrivacyTest {
         assertFalse(parsed.changelog.contains("keystore", ignoreCase = true))
         assertFalse(parsed.changelog.contains("SHA-256", ignoreCase = true))
         assertFalse(parsed.changelog.contains("Sürüm Kodu", ignoreCase = true))
-    }
-
-    @Test
-    fun `isRecentAuthTimestamp validates seconds and millis within 4 minute window`() {
-        val nowMs = 1_750_000_000_000L
-        val nowSec = nowMs / 1000L
-
-        assertTrue(isRecentAuthTimestamp(nowSec, nowMs))
-        assertTrue(isRecentAuthTimestamp(nowSec - 240L, nowMs))
-        assertFalse(isRecentAuthTimestamp(nowSec - 241L, nowMs))
-
-        assertTrue(isRecentAuthTimestamp(nowMs - 120_000L, nowMs))
-        assertFalse(isRecentAuthTimestamp(nowMs - 241_000L, nowMs))
-
-        assertTrue(isRecentAuthTimestamp(nowMs + 30_000L, nowMs))
-        assertFalse(isRecentAuthTimestamp(nowMs + 61_000L, nowMs))
-
-        assertFalse(isRecentAuthTimestamp(0L, nowMs))
-        assertFalse(isRecentAuthTimestamp(-100L, nowMs))
     }
 }

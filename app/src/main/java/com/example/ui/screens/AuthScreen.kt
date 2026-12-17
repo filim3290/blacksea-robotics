@@ -194,12 +194,6 @@ fun attemptAutoSignIn(
         return
     }
 
-    val activity = context.findActivity()
-    if (activity == null) {
-        onUnauthenticated()
-        return
-    }
-
     val googleIdOption = GetGoogleIdOption.Builder()
         .setFilterByAuthorizedAccounts(true)
         .setServerClientId(clientId)
@@ -210,7 +204,7 @@ fun attemptAutoSignIn(
 
     scope.launch {
         try {
-            val result = credentialManager.getCredential(activity, request)
+            val result = credentialManager.getCredential(context, request)
             val credential = result.credential
             if (credential is CustomCredential && credential.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
                 val googleIdToken = GoogleIdTokenCredential.createFrom(credential.data).idToken
@@ -220,8 +214,6 @@ fun attemptAutoSignIn(
             } else {
                 onUnauthenticated()
             }
-        } catch (ce: CancellationException) {
-            throw ce
         } catch (e: Exception) {
             onUnauthenticated()
         }
