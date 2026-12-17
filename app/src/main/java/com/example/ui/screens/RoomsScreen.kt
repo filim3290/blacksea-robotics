@@ -54,6 +54,7 @@ import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AddReaction
 import androidx.compose.material.icons.filled.AttachFile
+import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Code
@@ -62,6 +63,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PhotoLibrary
@@ -137,6 +139,10 @@ import com.example.ui.components.getFileIconColor
 import com.example.ui.theme.ElectricBlue
 import com.example.ui.theme.PhoenixAmber
 import com.example.ui.theme.blackseaColors
+import com.example.model.UgcReportTargetType
+import com.example.ui.components.BlockUserConfirmDialog
+import com.example.ui.components.UgcReportDialog
+import com.example.ui.components.UgcTermsAcceptanceDialog
 import com.example.util.AudioRecorderManager
 import com.example.util.VoiceNotePlayer
 import com.example.util.downloadFileToDevice
@@ -270,6 +276,14 @@ fun RoomsScreen(
     var showBulkDeleteDialog by remember { mutableStateOf(false) }
     var isBulkDeleting by remember { mutableStateOf(false) }
 
+    // UGC Terms Gate, Confidential Report & Block state
+    var showUgcTermsGate by remember { mutableStateOf(false) }
+    var isAcceptingTerms by remember { mutableStateOf(false) }
+    var messageToReport by remember { mutableStateOf<ChatMessage?>(null) }
+    var isSubmittingReport by remember { mutableStateOf(false) }
+    var userToBlock by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var isBlockingUser by remember { mutableStateOf(false) }
+
     LaunchedEffect(Unit) {
         while (true) {
             delay(30_000L)
@@ -356,9 +370,12 @@ fun RoomsScreen(
     val isKeyboardVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
 
     val isAdmin = currentUserProfile?.isManagerAccount() == true
-    val currentUid = currentUserProfile?.userId.orEmpty()
-    val selectableMessages = remember(messages) {
-        messages.filter { it.id.isNotBlank() }
+    val currentUid = currentUserProfile?.userId?.ifBlank { currentUserProfile.id }.orEmpty()
+    val blockedUserIds = remember(currentUserProfile?.blockedUserIds) {
+        currentUserProfile?.blockedUserIds.orEmpty().toSet()
+    }
+    val selectableMessages = remember(messages, blockedUserIds) {
+        messages.filter { it.id.isNotBlank() && it.senderId !in blockedUserIds }
     }
     val selectedMessages = remember(messages, selectedMessageIds) {
         messages.filter { it.id in selectedMessageIds }
@@ -618,6 +635,44 @@ fun RoomsScreen(
                                 modifier = Modifier.testTag("menu_copy_messages")
                             )
 
+                            if (singleSelectedMessage != null &&
+                                singleSelectedMessage.senderId.isNotBlank() &&
+                                singleSelectedMessage.senderId != currentUid
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("İçeriği Bildir") },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Default.Flag,
+                                            contentDescription = null,
+                                            tint = ext.dangerText
+                                        )
+                                    },
+                                    onClick = {
+                                        val target = singleSelectedMessage
+                                        exitSelectionMode()
+                                        messageToReport = target
+                                    },
+                                    modifier = Modifier.testTag("menu_report_message")
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Kullanıcıyı Engelle", color = ext.dangerText) },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Default.Block,
+                                            contentDescription = null,
+                                            tint = ext.dangerText
+                                        )
+                                    },
+                                    onClick = {
+                                        val target = singleSelectedMessage
+                                        exitSelectionMode()
+                                        userToBlock = target.senderId to target.senderName.ifBlank { "Kullanıcı" }
+                                    },
+                                    modifier = Modifier.testTag("menu_block_sender")
+                                )
+                            }
+
                             if (canDeleteSelection) {
                                 DropdownMenuItem(
                                     text = {
@@ -779,12 +834,17 @@ fun RoomsScreen(
                     repository.observeMessagesPaged(pageRoomId, teamId = activeTeamId, limit = pageLimit)
                 }.collectAsState(initial = emptyList())
             }
-            val pageMessages = remember(pageMessagesRaw, searchQuery) {
-                val q = searchQuery.trim()
-                if (q.isBlank()) {
+            val pageMessages = remember(pageMessagesRaw, searchQuery, blockedUserIds) {
+                val visible = if (blockedUserIds.isEmpty()) {
                     pageMessagesRaw
                 } else {
-                    pageMessagesRaw.filter { msg ->
+                    pageMessagesRaw.filter { it.senderId !in blockedUserIds }
+                }
+                val q = searchQuery.trim()
+                if (q.isBlank()) {
+                    visible
+                } else {
+                    visible.filter { msg ->
                         msg.text.contains(q, ignoreCase = true) ||
                             msg.senderName.contains(q, ignoreCase = true) ||
                             msg.fileName.contains(q, ignoreCase = true)
@@ -1171,8 +1231,14 @@ fun RoomsScreen(
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     IconButton(
-                        onClick = { showAttachmentOptions = true },
-                        modifier = Modifier.size(42.dp)
+                        onClick = {
+                            if (currentUserProfile?.hasAcceptedCurrentUgcTerms() == true) {
+                                showAttachmentOptions = true
+                            } else {
+                                showUgcTermsGate = true
+                            }
+                        },
+                        modifier = Modifier.minimumInteractiveComponentSize().size(42.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Default.AttachFile,
@@ -1195,9 +1261,14 @@ fun RoomsScreen(
                     // Microphone button for quick voice notes
                     IconButton(
                         onClick = {
-                            audioPermissionLauncher.launch(android.Manifest.permission.RECORD_AUDIO)
+                            if (currentUserProfile?.hasAcceptedCurrentUgcTerms() == true) {
+                                audioPermissionLauncher.launch(android.Manifest.permission.RECORD_AUDIO)
+                            } else {
+                                showUgcTermsGate = true
+                            }
                         },
                         modifier = Modifier
+                            .minimumInteractiveComponentSize()
                             .size(40.dp)
                             .background(ElectricBlue.copy(alpha = 0.15f), CircleShape)
                     ) {
@@ -1213,6 +1284,10 @@ fun RoomsScreen(
                     IconButton(
                         onClick = {
                             if ((messageText.isNotBlank() || attachedFileName.isNotBlank()) && !isSending) {
+                                if (currentUserProfile?.hasAcceptedCurrentUgcTerms() != true) {
+                                    showUgcTermsGate = true
+                                    return@IconButton
+                                }
                                 val reply = replyingTo
                                 val currentText = messageText.trim()
                                 val fileNameToSend = attachedFileName
@@ -1729,11 +1804,86 @@ fun RoomsScreen(
                     }
                 }
             },
-            dismissButton = {
+                dismissButton = {
                 TextButton(onClick = { showCreateRoomDialog = false }, enabled = !isCreatingRoom) {
                     Text("İptal")
                 }
             }
+        )
+    }
+
+    if (showUgcTermsGate && currentUid.isNotBlank()) {
+        UgcTermsAcceptanceDialog(
+            isSubmitting = isAcceptingTerms,
+            onAccept = {
+                isAcceptingTerms = true
+                scope.launch {
+                    val res = repository.acceptUgcTerms(currentUid)
+                    isAcceptingTerms = false
+                    if (res.isSuccess) {
+                        showUgcTermsGate = false
+                        Toast.makeText(context, "Topluluk kuralları onaylandı.", Toast.LENGTH_SHORT).show()
+                    } else {
+                        Toast.makeText(context, sanitizeUserErrorMessage(res.exceptionOrNull()), Toast.LENGTH_SHORT).show()
+                    }
+                }
+            },
+            onDismiss = { if (!isAcceptingTerms) showUgcTermsGate = false }
+        )
+    }
+
+    messageToReport?.let { target ->
+        UgcReportDialog(
+            targetType = UgcReportTargetType.MESSAGE,
+            targetAuthorName = target.senderName,
+            targetPreview = target.text.ifBlank { target.fileName },
+            isSubmitting = isSubmittingReport,
+            onSubmit = { reason, details ->
+                isSubmittingReport = true
+                scope.launch {
+                    val res = repository.submitUgcReport(
+                        teamId = activeTeamId,
+                        targetType = UgcReportTargetType.MESSAGE,
+                        targetId = target.id,
+                        reportedUserId = target.senderId,
+                        reportedUserName = target.senderName,
+                        reason = reason,
+                        details = details,
+                        targetPreview = target.text.ifBlank { target.fileName },
+                        roomId = selectedRoomId
+                    )
+                    isSubmittingReport = false
+                    if (res.isSuccess) {
+                        messageToReport = null
+                        Toast.makeText(context, "Mesaj gizlilik içinde yöneticilere bildirildi.", Toast.LENGTH_SHORT).show()
+                    } else {
+                        Toast.makeText(context, sanitizeUserErrorMessage(res.exceptionOrNull()), Toast.LENGTH_SHORT).show()
+                    }
+                }
+            },
+            onDismiss = { if (!isSubmittingReport) messageToReport = null }
+        )
+    }
+
+    userToBlock?.let { (targetUid, targetName) ->
+        BlockUserConfirmDialog(
+            targetUserName = targetName,
+            isSubmitting = isBlockingUser,
+            onConfirm = {
+                if (currentUid.isBlank()) return@BlockUserConfirmDialog
+                isBlockingUser = true
+                scope.launch {
+                    val res = repository.blockUser(currentUid, targetUid)
+                    isBlockingUser = false
+                    if (res.isSuccess) {
+                        userToBlock = null
+                        Toast.makeText(context, "$targetName engellendi.", Toast.LENGTH_SHORT).show()
+                    } else {
+                        Toast.makeText(context, sanitizeUserErrorMessage(res.exceptionOrNull()), Toast.LENGTH_SHORT).show()
+                    }
+                }
+            },
+            onDismiss = { if (!isBlockingUser) userToBlock = null }
         )
     }
 }

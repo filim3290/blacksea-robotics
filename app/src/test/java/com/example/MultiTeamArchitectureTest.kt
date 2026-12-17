@@ -814,4 +814,46 @@ class MultiTeamArchitectureTest {
         )
         assertTrue(rejectedBsrSummaries.isEmpty())
     }
+
+    @Test
+    fun `withTeamContext prevents founder and authorized teacher emails from leaking isManagerAccount into foreign or teamless contexts`() {
+        val founder = UserProfile(
+            id = "u_founder",
+            userId = "u_founder",
+            email = PLATFORM_FOUNDER_EMAIL,
+            role = "Yönetici",
+            roles = listOf("Yönetici"),
+            isPlatformAdmin = true,
+            isSuperAdmin = true
+        )
+        val founderForeignRegularMembership = TeamMembership(
+            teamId = "team_fatsa",
+            userId = "u_founder",
+            subTeam = TeamType.SOFTWARE.displayName,
+            role = "Yazılım Üyesi",
+            roles = listOf("Yazılım Üyesi"),
+            status = UserStatus.ACTIVE.value,
+            isTeamAdmin = false
+        )
+        val founderInFatsa = founder.withTeamContext("team_fatsa", founderForeignRegularMembership)
+        assertFalse(founderInFatsa.isManagerAccount())
+        assertTrue(founderInFatsa.isPlatformManagerAccount())
+
+        val founderTeamless = founder.withTeamContext("", null)
+        assertFalse(founderTeamless.isManagerAccount())
+
+        val teacher = UserProfile(
+            id = "u_teacher",
+            userId = "u_teacher",
+            email = BLACKSEA_AUTHORIZED_TEACHER_EMAIL,
+            role = "Yetkili Öğretmen",
+            roles = listOf("Yetkili Öğretmen"),
+            isSuperAdmin = true
+        )
+        val teacherInFatsa = teacher.withTeamContext("team_fatsa", founderForeignRegularMembership.copy(userId = "u_teacher"))
+        assertFalse(teacherInFatsa.isManagerAccount())
+
+        val teacherTeamlessBsr = teacher.withTeamContext(PLATFORM_MAIN_TEAM_ID, null)
+        assertFalse(teacherTeamlessBsr.isManagerAccount())
+    }
 }

@@ -2463,3 +2463,254 @@ test("FCM tokens are strictly scoped to token owner and reject cross-user spoofi
     user1Db.collection("users").doc("fcm_u1").collection("fcm_tokens").doc("dev_android_1").delete()
   );
 });
+
+test("Confidential ugc_reports and ai_reports enforce privacy, team membership, and moderation permissions", async () => {
+  const created = new Date(Date.now() - 1000);
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("teams").doc("team_alpha").set({
+      id: "team_alpha",
+      name: "Alpha Robotics",
+      status: "approved",
+      memberCount: 3,
+      createdAt: created,
+      updatedAt: created
+    });
+    await db.collection("team_memberships").doc("team_alpha_alpha_mgr").set({
+      teamId: "team_alpha",
+      userId: "alpha_mgr",
+      role: "Takım Kaptanı",
+      roles: ["Takım Kaptanı"],
+      status: "active",
+      isTeamAdmin: true,
+      createdAt: created,
+      updatedAt: created
+    });
+    await db.collection("team_memberships").doc("team_alpha_alpha_dev").set({
+      teamId: "team_alpha",
+      userId: "alpha_dev",
+      role: "Takım Üyesi",
+      roles: ["Takım Üyesi"],
+      status: "active",
+      isTeamAdmin: false,
+      createdAt: created,
+      updatedAt: created
+    });
+    await db.collection("team_memberships").doc("team_alpha_alpha_bad").set({
+      teamId: "team_alpha",
+      userId: "alpha_bad",
+      role: "Takım Üyesi",
+      roles: ["Takım Üyesi"],
+      status: "active",
+      isTeamAdmin: false,
+      createdAt: created,
+      updatedAt: created
+    });
+    await db.collection("users").doc("alpha_dev").set({
+      userId: "alpha_dev",
+      displayName: "Alpha Dev",
+      email: "alphadev@edu.tr",
+      status: "approved",
+      role: "Takım Üyesi",
+      isPlatformAdmin: false,
+      createdAt: created,
+      updatedAt: created
+    });
+  });
+
+  const devDb = testEnv.authenticatedContext("alpha_dev", { email: "alphadev@edu.tr", email_verified: true }).firestore();
+  const badDb = testEnv.authenticatedContext("alpha_bad", { email: "alphabad@edu.tr", email_verified: true }).firestore();
+  const mgrDb = testEnv.authenticatedContext("alpha_mgr", { email: "alphamgr@edu.tr", email_verified: true }).firestore();
+  const founderDb = testEnv.authenticatedContext("founder_u", { email: "filim3290@gmail.com", email_verified: true }).firestore();
+  const ts = new Date(Date.now() - 300);
+
+  // 1. Active member can update own blockedUserIds & UGC terms acceptance, but cannot escalate role
+  await assertSucceeds(
+    devDb.collection("users").doc("alpha_dev").update({
+      blockedUserIds: ["alpha_bad"],
+      termsVersion: "2026.12.1",
+      termsAcceptedAt: ts,
+      privacyAcceptedAt: ts,
+      updatedAt: ts
+    })
+  );
+  await assertFails(
+    devDb.collection("users").doc("alpha_dev").update({
+      isPlatformAdmin: true,
+      updatedAt: ts
+    })
+  );
+
+  // 2. Active member can report another member's message, cannot report self
+  await assertSucceeds(
+    devDb.collection("ugc_reports").doc("rep_1").set({
+      teamId: "team_alpha",
+      targetType: "message",
+      targetId: "msg_99",
+      reportedUserId: "alpha_bad",
+      reporterId: "alpha_dev",
+      reason: "Hakaret veya taciz",
+      details: "Uygunsuz üslup kullanıldı.",
+      status: "open",
+      createdAt: ts,
+      updatedAt: ts
+    })
+  );
+  await assertFails(
+    devDb.collection("ugc_reports").doc("rep_self").set({
+      teamId: "team_alpha",
+      targetType: "message",
+      targetId: "msg_99",
+      reportedUserId: "alpha_dev",
+      reporterId: "alpha_dev",
+      reason: "Deneme",
+      details: "",
+      status: "open",
+      createdAt: ts,
+      updatedAt: ts
+    })
+  );
+
+  // 3. Confidentiality: Reporter, team manager, and platform admin can read; reported user cannot read
+  await assertSucceeds(devDb.collection("ugc_reports").doc("rep_1").get());
+  await assertSucceeds(mgrDb.collection("ugc_reports").doc("rep_1").get());
+  await assertSucceeds(founderDb.collection("ugc_reports").doc("rep_1").get());
+  await assertFails(badDb.collection("ugc_reports").doc("rep_1").get());
+
+  // 4. Only team managers or platform admins can moderate report status; peers cannot update or delete
+  await assertFails(
+    devDb.collection("ugc_reports").doc("rep_1").update({
+      status: "resolved",
+      updatedAt: new Date(Date.now() - 100)
+    })
+  );
+  await assertSucceeds(
+    mgrDb.collection("ugc_reports").doc("rep_1").update({
+      status: "resolved",
+      resolutionNote: "Kullanıcı uyarıldı ve mesaj kaldırıldı.",
+      resolvedById: "alpha_mgr",
+      resolvedByName: "Alpha Kaptan",
+      updatedAt: new Date(Date.now() - 100)
+    })
+  );
+  await assertFails(mgrDb.collection("ugc_reports").doc("rep_1").delete());
+  await assertSucceeds(founderDb.collection("ugc_reports").doc("rep_1").delete());
+
+  // 5. AI reports: active member can submit; reporter & platform admin can read; peers denied
+  await assertSucceeds(
+    devDb.collection("ai_reports").doc("ai_rep_1").set({
+      teamId: "team_alpha",
+      reporterId: "alpha_dev",
+      reason: "Hatalı veya güvensiz AI yanıtı",
+      promptPreview: "Motor voltajı nasıl seçilir?",
+      responsePreview: "Yanıt özeti...",
+      status: "open",
+      createdAt: ts
+    })
+  );
+  await assertSucceeds(devDb.collection("ai_reports").doc("ai_rep_1").get());
+  await assertSucceeds(founderDb.collection("ai_reports").doc("ai_rep_1").get());
+  await assertFails(badDb.collection("ai_reports").doc("ai_rep_1").get());
+});
+
+test("Teamless and foreign-team users cannot leak into blacksea_robotics or self-assign activeTeamId", async () => {
+  const ts = new Date(Date.now() - 5000);
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("teams").doc("blacksea_robotics").set({
+      name: "BlackSea Robotics",
+      shortCode: "BSR",
+      competition: "FRC",
+      schoolName: "Ünye Fen Lisesi",
+      city: "Ordu",
+      description: "Ana takım",
+      managerName: "Yetkili",
+      managerContact: "y@example.com",
+      founderId: "founder_u",
+      founderEmail: "filim3290@gmail.com",
+      status: "approved",
+      isMainTeam: true,
+      memberCount: 1,
+      createdAt: ts,
+      updatedAt: ts
+    });
+    await db.collection("users").doc("teamless_active").set({
+      userId: "teamless_active",
+      email: "teamless@example.com",
+      role: "Takım Üyesi",
+      roles: ["Takım Üyesi"],
+      status: "active",
+      activeTeamId: "",
+      isSuperAdmin: false,
+      isPlatformAdmin: false
+    });
+    await db.collection("users").doc("fatsa_active_mgr").set({
+      userId: "fatsa_active_mgr",
+      email: "fmgr@example.com",
+      role: "Takım Kaptanı",
+      roles: ["Takım Kaptanı"],
+      status: "active",
+      activeTeamId: "team_fatsa",
+      isSuperAdmin: true,
+      isPlatformAdmin: false
+    });
+    await db.collection("users").doc("bsr_pending_user").set({
+      userId: "bsr_pending_user",
+      email: "bsrpending@example.com",
+      role: "Takım Üyesi",
+      roles: ["Takım Üyesi"],
+      status: "active",
+      activeTeamId: "",
+      isSuperAdmin: false,
+      isPlatformAdmin: false
+    });
+    await db.collection("team_memberships").doc("blacksea_robotics_bsr_pending_user").set({
+      teamId: "blacksea_robotics",
+      userId: "bsr_pending_user",
+      userName: "Bekleyen Kullanıcı",
+      userEmail: "bsrpending@example.com",
+      subTeam: "Yazılım",
+      role: "Takım Üyesi",
+      roles: ["Takım Üyesi"],
+      status: "pending",
+      isTeamAdmin: false,
+      createdAt: ts,
+      updatedAt: ts
+    });
+  });
+
+  const teamlessDb = testEnv.authenticatedContext("teamless_active", { email: "teamless@example.com" }).firestore();
+  const fatsaMgrDb = testEnv.authenticatedContext("fatsa_active_mgr", { email: "fmgr@example.com" }).firestore();
+  const pendingBsrDb = testEnv.authenticatedContext("bsr_pending_user", { email: "bsrpending@example.com" }).firestore();
+
+  // Active teamless & Team-B users CANNOT read BSR root workspace collections
+  await assertFails(teamlessDb.collection("rooms").doc("general").collection("messages").get());
+  await assertFails(teamlessDb.collection("files").get());
+  await assertFails(fatsaMgrDb.collection("rooms").doc("general").collection("messages").get());
+  await assertFails(fatsaMgrDb.collection("announcements").get());
+  await assertFails(pendingBsrDb.collection("rooms").doc("general").collection("messages").get());
+
+  // Non-BSR user CANNOT self-assign activeTeamId = blacksea_robotics or self-approve BSR membership
+  await assertFails(
+    teamlessDb.collection("users").doc("teamless_active").update({
+      activeTeamId: "blacksea_robotics"
+    })
+  );
+  await assertFails(
+    teamlessDb.collection("team_memberships").doc("blacksea_robotics_teamless_active").set({
+      teamId: "blacksea_robotics",
+      userId: "teamless_active",
+      userName: "Sızma",
+      userEmail: "teamless@example.com",
+      subTeam: "Yazılım",
+      role: "Takım Üyesi",
+      roles: ["Takım Üyesi"],
+      status: "active",
+      isTeamAdmin: false,
+      createdAt: ts,
+      updatedAt: ts
+    })
+  );
+});
+
+

@@ -32,12 +32,15 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.Article
+import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.UploadFile
@@ -49,6 +52,8 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -58,7 +63,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -135,11 +143,15 @@ fun SharedFileCard(
     onDownloadFile: (SharedProjectFile) -> Unit,
     canDelete: Boolean = false,
     onDelete: () -> Unit = {},
+    canReportOrBlock: Boolean = false,
+    onReportFile: () -> Unit = {},
+    onBlockUploader: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val timeFormat = remember { SimpleDateFormat("dd MMM, HH:mm", Locale.getDefault()) }
     val formattedTime = file.createdAt?.toDate()?.let { timeFormat.format(it) } ?: "Yeni"
+    var showSafetyMenu by remember { mutableStateOf(false) }
 
     val ext = MaterialTheme.blackseaColors
     Card(
@@ -190,6 +202,43 @@ fun SharedFileCard(
                         fontWeight = FontWeight.Medium,
                         color = getFileIconColor(file.fileType)
                     )
+                }
+
+                if (canReportOrBlock) {
+                    Box {
+                        IconButton(
+                            onClick = { showSafetyMenu = true },
+                            modifier = Modifier.testTag("file_safety_menu_${file.id}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.MoreVert,
+                                contentDescription = "Dosya Güvenlik İşlemleri",
+                                tint = ext.textMuted,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = showSafetyMenu,
+                            onDismissRequest = { showSafetyMenu = false }
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("İçeriği Bildir") },
+                                leadingIcon = { Icon(Icons.Default.Flag, contentDescription = null, tint = ext.dangerText) },
+                                onClick = {
+                                    showSafetyMenu = false
+                                    onReportFile()
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Kullanıcıyı Engelle", color = ext.dangerText) },
+                                leadingIcon = { Icon(Icons.Default.Block, contentDescription = null, tint = ext.dangerText) },
+                                onClick = {
+                                    showSafetyMenu = false
+                                    onBlockUploader()
+                                }
+                            )
+                        }
+                    }
                 }
 
                 if (canDelete) {

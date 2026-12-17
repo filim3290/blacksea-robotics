@@ -93,7 +93,9 @@ import com.example.model.TEAM_ACCENT_COLORS
 import com.example.model.TeamInfo
 import com.example.model.TeamLogoPreset
 import com.example.ui.components.BlackseaLogo
+import com.example.ui.components.PrivacyPolicyDialog
 import com.example.ui.components.TeamLogoBadge
+import com.example.ui.components.TermsOfUseDialog
 import com.example.ui.components.parseTeamColor
 import com.example.ui.components.teamLogoPresetIcon
 import com.example.ui.theme.PhoenixAmber
@@ -192,6 +194,12 @@ fun attemptAutoSignIn(
         return
     }
 
+    val activity = context.findActivity()
+    if (activity == null) {
+        onUnauthenticated()
+        return
+    }
+
     val googleIdOption = GetGoogleIdOption.Builder()
         .setFilterByAuthorizedAccounts(true)
         .setServerClientId(clientId)
@@ -202,7 +210,7 @@ fun attemptAutoSignIn(
 
     scope.launch {
         try {
-            val result = credentialManager.getCredential(context, request)
+            val result = credentialManager.getCredential(activity, request)
             val credential = result.credential
             if (credential is CustomCredential && credential.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
                 val googleIdToken = GoogleIdTokenCredential.createFrom(credential.data).idToken
@@ -212,6 +220,8 @@ fun attemptAutoSignIn(
             } else {
                 onUnauthenticated()
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             onUnauthenticated()
         }
@@ -237,6 +247,7 @@ fun appSignOut(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AuthScreen(
     repository: BlackseaRepository,
@@ -255,6 +266,8 @@ fun AuthScreen(
     var isCreateTeamFlow by rememberSaveable { mutableStateOf(false) }
     var isPreparingAccount by remember { mutableStateOf(false) }
     var teamSubmissionSuccess by rememberSaveable { mutableStateOf(false) }
+    var showPrivacyDialog by remember { mutableStateOf(false) }
+    var showTermsDialog by remember { mutableStateOf(false) }
 
     DisposableEffect(Unit) {
         val listener = FirebaseAuth.AuthStateListener { auth ->
@@ -558,6 +571,41 @@ fun AuthScreen(
                                 textAlign = TextAlign.Center,
                                 lineHeight = 16.sp
                             )
+
+                            Spacer(modifier = Modifier.height(6.dp))
+
+                            FlowRow(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                TextButton(
+                                    onClick = { showPrivacyDialog = true },
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("auth_privacy_button")
+                                ) {
+                                    Text(
+                                        text = "Gizlilik Politikası",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = ext.accentBlue
+                                    )
+                                }
+                                TextButton(
+                                    onClick = { showTermsDialog = true },
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("auth_terms_button")
+                                ) {
+                                    Text(
+                                        text = "Kullanım Koşulları",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = ext.accentBlue
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -637,7 +685,7 @@ fun AuthScreen(
                             ) {
                                 Icon(imageVector = Icons.Default.Groups, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(8.dp))
-                                Text("Takımlar Ekranına Geç", fontWeight = FontWeight.Bold)
+                                Text("Ana Sayfaya Geç", fontWeight = FontWeight.Bold)
                             }
                         }
                     }
@@ -724,6 +772,13 @@ fun AuthScreen(
                 }
             }
         }
+    }
+
+    if (showPrivacyDialog) {
+        PrivacyPolicyDialog(onDismiss = { showPrivacyDialog = false })
+    }
+    if (showTermsDialog) {
+        TermsOfUseDialog(onDismiss = { showTermsDialog = false })
     }
 }
 

@@ -9,8 +9,10 @@ import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.util.Base64
 import com.example.R
+import com.example.model.AiResponseReport
 import com.example.model.BLACKSEA_AUTHORIZED_TEACHER_EMAIL
 import com.example.model.BLACKSEA_AUTHORIZED_TEACHER_NAME
+import com.example.model.CURRENT_UGC_TERMS_VERSION
 import com.example.model.ChatMessage
 import com.example.model.ChatRoom
 import com.example.model.IdeaComment
@@ -34,6 +36,9 @@ import com.example.model.TeamTask
 import com.example.model.TeamTaskPriority
 import com.example.model.TeamTaskStatus
 import com.example.model.TeamType
+import com.example.model.UgcReport
+import com.example.model.UgcReportStatus
+import com.example.model.UgcReportTargetType
 import com.example.model.UserProfile
 import com.example.model.UserStatus
 import com.example.model.computeTeamActiveMemberCounts
@@ -41,6 +46,7 @@ import com.example.model.isLegacyBsrMainMember
 import com.example.util.logDebugError
 import com.example.util.logDebugWarn
 import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuthRecentLoginRequiredException
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.CollectionReference
 import com.google.firebase.firestore.DocumentSnapshot
@@ -66,6 +72,10 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
@@ -74,6 +84,18 @@ import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+
+class RecentLoginRequiredException : Exception(
+    "Güvenlik nedeniyle hesabınızı silmeden önce Google ile oturumunuzu yeniden doğrulamanız gerekiyor."
+)
+
+fun isRecentAuthTimestamp(authTimestamp: Long, nowMs: Long = System.currentTimeMillis()): Boolean {
+    if (authTimestamp <= 0L) return false
+    val authMs = if (authTimestamp < 100_000_000_000L) authTimestamp * 1000L else authTimestamp
+    val elapsedMs = nowMs - authMs
+    return elapsedMs in -60_000L..240_000L
+}
 
 data class FileUploadResult(
     val fileName: String,
@@ -3241,7 +3263,56 @@ class BlackseaRepository(val db: FirebaseFirestore) {
     suspend fun deleteOwnAccount() {
         val uid = requireUserId()
         val path = "users/$uid"
+        val currentUser = auth.currentUser ?: throw IllegalStateException("Aktif oturum bulunamadı.")
         try {
+            // Try server-side Cloud Function deletion first (removes Firestore docs, Storage files, and Auth account atomically)
+            val serverDeleted = try {
+                val idToken = currentUser.getIdToken(true).await()?.token.orEmpty()
+                if (idToken.isNotBlank()) {
+                    withContext(Dispatchers.IO) {
+                        val client = OkHttpClient.Builder()
+                            .connectTimeout(15, TimeUnit.SECONDS)
+                            .readTimeout(45, TimeUnit.SECONDS)
+                            .build()
+                        val req = Request.Builder()
+                            .url("https://us-central1-gen-lang-client-0922417463.cloudfunctions.net/deleteUserAccount")
+                            .post("{}".toRequestBody("application/json; charset=utf-8".toMediaType()))
+                            .header("Authorization", "Bearer $idToken")
+                            .build()
+                        client.newCall(req).execute().use { resp ->
+                            resp.isSuccessful
+                        }
+                    }
+                } else {
+                    false
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (fnEx: Exception) {
+                logDebugWarn("Repository", "deleteUserAccount Cloud Function unavailable; falling back to client cleanup", fnEx)
+                false
+            }
+
+            if (serverDeleted) {
+                safeContextOrNull?.getSharedPreferences("bsr_fcm_prefs", Context.MODE_PRIVATE)
+                    ?.edit()?.clear()?.apply()
+                return
+            }
+
+            // Fallback client cleanup if Cloud Function is not deployed or unreachable.
+            // Verify recent authentication BEFORE mutating/deleting any Firestore documents so a
+            // stale session cannot wipe Firestore data and then fail on Auth.delete()!
+            val tokenResult = currentUser.getIdTokenResult(false).await()
+            if (!isRecentAuthTimestamp(tokenResult.authTimestamp)) {
+                throw RecentLoginRequiredException()
+            }
+
+            val userPhotoStoragePath = try {
+                db.collection("users").document(uid).get().await().getString("photoStoragePath")?.trim().orEmpty()
+            } catch (_: Exception) {
+                ""
+            }
+
             val myMembershipsSnap = try {
                 db.collection("team_memberships")
                     .whereEqualTo("userId", uid)
@@ -3252,7 +3323,6 @@ class BlackseaRepository(val db: FirebaseFirestore) {
                 null
             }
 
-            // Recompute memberCount for every team this user was actively in BEFORE deleting membership/user docs
             val affectedTeamIds = myMembershipsSnap?.documents
                 ?.filter { UserStatus.isActive(it.getString("status")) }
                 ?.mapNotNull { it.getString("teamId")?.trim()?.takeIf { id -> id.isNotBlank() } }
@@ -3282,6 +3352,38 @@ class BlackseaRepository(val db: FirebaseFirestore) {
             }
 
             try {
+                val watchersSnap = db.collection("team_reopen_watchers")
+                    .whereEqualTo("userId", uid)
+                    .get()
+                    .await()
+                if (!watchersSnap.isEmpty) {
+                    watchersSnap.documents.chunked(450).forEach { chunk ->
+                        val batch = db.batch()
+                        chunk.forEach { batch.delete(it.reference) }
+                        batch.commit().await()
+                    }
+                }
+            } catch (watcherCleanupEx: Exception) {
+                logDebugWarn("Repository", "Self watcher cleanup skipped", watcherCleanupEx)
+            }
+
+            try {
+                val ticketsSnap = db.collection("support_tickets")
+                    .whereEqualTo("userId", uid)
+                    .get()
+                    .await()
+                if (!ticketsSnap.isEmpty) {
+                    ticketsSnap.documents.chunked(450).forEach { chunk ->
+                        val batch = db.batch()
+                        chunk.forEach { batch.delete(it.reference) }
+                        batch.commit().await()
+                    }
+                }
+            } catch (ticketCleanupEx: Exception) {
+                logDebugWarn("Repository", "Self support ticket cleanup skipped", ticketCleanupEx)
+            }
+
+            try {
                 val fcmTokensSnap = db.collection("users").document(uid).collection("fcm_tokens").get().await()
                 if (!fcmTokensSnap.isEmpty) {
                     fcmTokensSnap.documents.chunked(450).forEach { chunk ->
@@ -3308,14 +3410,24 @@ class BlackseaRepository(val db: FirebaseFirestore) {
                 logDebugWarn("Repository", "Self membership cleanup skipped", memCleanupEx)
             }
 
+            if (userPhotoStoragePath.isNotBlank()) {
+                try {
+                    deleteStorageObject(userPhotoStoragePath)
+                } catch (storageEx: Exception) {
+                    logDebugWarn("Repository", "Profile photo storage cleanup skipped", storageEx)
+                }
+            }
+
             db.collection("users").document(uid).delete().await()
 
             try {
-                auth.currentUser?.delete()?.await()
-            } catch (authDeleteEx: Exception) {
-                logDebugWarn("Repository", "Auth account deletion skipped; proceeding with sign-out", authDeleteEx)
+                currentUser.delete().await()
+            } catch (recentEx: FirebaseAuthRecentLoginRequiredException) {
+                throw RecentLoginRequiredException()
             }
         } catch (e: CancellationException) {
+            throw e
+        } catch (e: RecentLoginRequiredException) {
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.DELETE, path)
@@ -4964,5 +5076,237 @@ class BlackseaRepository(val db: FirebaseFirestore) {
             handleFirestoreError(e, OperationType.UPDATE, "support_tickets/$cleanId")
             Result.failure(e)
         }
+    }
+
+    // =========================================================================
+    // UGC TERMS ACCEPTANCE, USER BLOCKING & CONFIDENTIAL MODERATION REPORTS
+    // =========================================================================
+
+    suspend fun acceptUgcTerms(userId: String): Result<Unit> {
+        val uid = requireUserId()
+        if (uid != userId.trim()) {
+            return Result.failure(IllegalArgumentException("Yalnızca kendi hesabınız için onay verebilirsiniz."))
+        }
+        return try {
+            val serverNow = FieldValue.serverTimestamp()
+            db.collection("users").document(uid).update(
+                mapOf(
+                    "termsVersion" to CURRENT_UGC_TERMS_VERSION,
+                    "termsAcceptedAt" to serverNow,
+                    "privacyAcceptedAt" to serverNow,
+                    "updatedAt" to serverNow
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, "users/$uid")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun blockUser(currentUserId: String, targetUserId: String): Result<Unit> {
+        val uid = requireUserId()
+        val cleanTarget = targetUserId.trim()
+        if (uid != currentUserId.trim() || cleanTarget.isBlank() || cleanTarget == uid) {
+            return Result.failure(IllegalArgumentException("Geçersiz engelleme isteği."))
+        }
+        return try {
+            db.collection("users").document(uid).update(
+                mapOf(
+                    "blockedUserIds" to FieldValue.arrayUnion(cleanTarget),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, "users/$uid")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun unblockUser(currentUserId: String, targetUserId: String): Result<Unit> {
+        val uid = requireUserId()
+        val cleanTarget = targetUserId.trim()
+        if (uid != currentUserId.trim() || cleanTarget.isBlank()) {
+            return Result.failure(IllegalArgumentException("Geçersiz engel kaldırma isteği."))
+        }
+        return try {
+            db.collection("users").document(uid).update(
+                mapOf(
+                    "blockedUserIds" to FieldValue.arrayRemove(cleanTarget),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, "users/$uid")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun submitUgcReport(
+        teamId: String,
+        targetType: String,
+        targetId: String,
+        reportedUserId: String,
+        reportedUserName: String,
+        reason: String,
+        details: String = "",
+        targetPreview: String = "",
+        roomId: String = ""
+    ): Result<String> {
+        val uid = requireUserId()
+        val cleanTeamId = teamId.trim()
+        val cleanTargetId = targetId.trim().take(128)
+        val cleanReportedId = reportedUserId.trim().take(128)
+        val cleanReason = reason.trim().take(120)
+        if (cleanTeamId.isBlank() || cleanTargetId.isBlank() || cleanReportedId.isBlank() || cleanReason.isBlank()) {
+            return Result.failure(IllegalArgumentException("Bildirim bilgileri eksik."))
+        }
+        if (cleanReportedId == uid) {
+            return Result.failure(IllegalArgumentException("Kendi içeriğinizi bildiremezsiniz."))
+        }
+        val cleanType = targetType.trim().lowercase().let {
+            if (it in UgcReportTargetType.ALL) it else UgcReportTargetType.MESSAGE
+        }
+        return try {
+            val docRef = db.collection("ugc_reports").document()
+            val payload = hashMapOf<String, Any>(
+                "teamId" to cleanTeamId,
+                "targetType" to cleanType,
+                "targetId" to cleanTargetId,
+                "roomId" to roomId.trim().take(128),
+                "targetPreview" to targetPreview.trim().take(300),
+                "reportedUserId" to cleanReportedId,
+                "reportedUserName" to reportedUserName.trim().take(120),
+                "reporterId" to uid,
+                "reason" to cleanReason,
+                "details" to details.trim().take(1000),
+                "status" to UgcReportStatus.OPEN,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            docRef.set(payload).await()
+            Result.success(docRef.id)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, "ugc_reports")
+            Result.failure(e)
+        }
+    }
+
+    fun observeUgcReportsForTeam(teamId: String): Flow<List<UgcReport>> {
+        val cleanTeamId = teamId.trim()
+        if (cleanTeamId.isBlank()) return flowOf(emptyList())
+        return db.collection("ugc_reports")
+            .whereEqualTo("teamId", cleanTeamId)
+            .snapshots()
+            .map { snap ->
+                snap.toObjects(UgcReport::class.java)
+                    .sortedByDescending { it.createdAt?.toDate()?.time ?: 0L }
+            }
+            .catch { error ->
+                handleFirestoreError(error, OperationType.LIST, "ugc_reports?teamId=$cleanTeamId")
+                emit(emptyList())
+            }
+    }
+
+    fun observeAllUgcReports(): Flow<List<UgcReport>> {
+        return db.collection("ugc_reports")
+            .snapshots()
+            .map { snap ->
+                snap.toObjects(UgcReport::class.java)
+                    .sortedByDescending { it.createdAt?.toDate()?.time ?: 0L }
+            }
+            .catch { error ->
+                handleFirestoreError(error, OperationType.LIST, "ugc_reports")
+                emit(emptyList())
+            }
+    }
+
+    suspend fun resolveUgcReport(
+        reportId: String,
+        status: String,
+        resolutionNote: String,
+        resolverId: String,
+        resolverName: String
+    ): Result<Unit> {
+        val cleanId = reportId.trim()
+        if (cleanId.isBlank()) return Result.failure(IllegalArgumentException("Bildirim kaydı bulunamadı."))
+        val normalizedStatus = if (status.trim().lowercase() in UgcReportStatus.ALL) {
+            status.trim().lowercase()
+        } else {
+            UgcReportStatus.RESOLVED
+        }
+        return try {
+            db.collection("ugc_reports").document(cleanId).update(
+                mapOf(
+                    "status" to normalizedStatus,
+                    "resolutionNote" to resolutionNote.trim().take(1000),
+                    "resolvedById" to resolverId.trim().take(128),
+                    "resolvedByName" to resolverName.trim().take(120),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, "ugc_reports/$cleanId")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun submitAiResponseReport(
+        teamId: String,
+        reason: String,
+        promptPreview: String,
+        responsePreview: String
+    ): Result<String> {
+        val uid = requireUserId()
+        val cleanTeamId = teamId.trim().ifBlank { PLATFORM_MAIN_TEAM_ID }
+        val cleanReason = reason.trim().take(120)
+        if (cleanReason.isBlank()) {
+            return Result.failure(IllegalArgumentException("Bildirim gerekçesi boş olamaz."))
+        }
+        return try {
+            val docRef = db.collection("ai_reports").document()
+            val payload = mapOf(
+                "teamId" to cleanTeamId,
+                "reporterId" to uid,
+                "reason" to cleanReason,
+                "promptPreview" to promptPreview.trim().take(500),
+                "responsePreview" to responsePreview.trim().take(1000),
+                "status" to "open",
+                "createdAt" to FieldValue.serverTimestamp()
+            )
+            docRef.set(payload).await()
+            Result.success(docRef.id)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, "ai_reports")
+            Result.failure(e)
+        }
+    }
+
+    fun observeAiReports(): Flow<List<AiResponseReport>> {
+        return db.collection("ai_reports")
+            .snapshots()
+            .map { snap ->
+                snap.toObjects(AiResponseReport::class.java)
+                    .sortedByDescending { it.createdAt?.toDate()?.time ?: 0L }
+            }
+            .catch { error ->
+                handleFirestoreError(error, OperationType.LIST, "ai_reports")
+                emit(emptyList())
+            }
     }
 }

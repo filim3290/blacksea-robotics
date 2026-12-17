@@ -1,9 +1,18 @@
 import { getApps, initializeApp } from "firebase-admin/app";
+import { getAuth } from "firebase-admin/auth";
 import { FieldValue, getFirestore } from "firebase-admin/firestore";
 import { getMessaging, MulticastMessage } from "firebase-admin/messaging";
+import { getStorage } from "firebase-admin/storage";
 import { onDocumentCreated, onDocumentUpdated } from "firebase-functions/v2/firestore";
+import { onRequest } from "firebase-functions/v2/https";
 import { onSchedule } from "firebase-functions/v2/scheduler";
 import { logger } from "firebase-functions";
+import {
+  buildConfidentialUgcReportAlertPayload,
+  collectAffectedTeamIdsForDeletedUser,
+  extractBearerToken,
+  selectOwnedStorageObjectNames
+} from "./accountDeletion";
 import {
   FIRESTORE_DATABASE_ID,
   NotificationRecord,
@@ -17,8 +26,10 @@ import {
 } from "./notificationPlanner";
 
 const app = getApps().length > 0 ? getApps()[0] : initializeApp();
+const auth = getAuth(app);
 const db = getFirestore(app, FIRESTORE_DATABASE_ID);
 const messaging = getMessaging(app);
+const storage = getStorage(app);
 
 const CHANNEL_TEAM = "bsr_team_notifications";
 const CHANNEL_MESSAGES = "bsr_chat_messages_v3";
@@ -486,3 +497,179 @@ export const onScheduledTeamReminders = onSchedule(
     }
   }
 );
+
+// =========================================================================
+// 5. CONFIDENTIAL UGC REPORT MODERATION ALERT TRIGGER
+// =========================================================================
+
+export const onUgcReportCreated = onDocumentCreated(
+  {
+    document: "ugc_reports/{reportId}",
+    database: FIRESTORE_DATABASE_ID
+  },
+  async (event) => {
+    const snap = event.data;
+    if (!snap) return;
+    const data = snap.data();
+    const teamId = typeof data.teamId === "string" ? data.teamId : PLATFORM_MAIN_TEAM_ID;
+    const targetType = typeof data.targetType === "string" ? data.targetType : "message";
+    const reason = typeof data.reason === "string" ? data.reason : "İçerik Bildirimi";
+
+    const alertPayload = buildConfidentialUgcReportAlertPayload({
+      reportId: snap.id,
+      teamId,
+      targetType,
+      reason
+    });
+
+    await dispatchNotificationRecord(alertPayload, `ugc_report_${snap.id}`);
+  }
+);
+
+// =========================================================================
+// 6. COMPLETE SELF-SERVICE USER ACCOUNT DELETION (PLAY STORE COMPLIANCE)
+// =========================================================================
+
+async function deleteDocRefsInBatches(refs: FirebaseFirestore.DocumentReference[]): Promise<void> {
+  for (let i = 0; i < refs.length; i += 400) {
+    const chunk = refs.slice(i, i + 400);
+    const batch = db.batch();
+    chunk.forEach((ref) => batch.delete(ref));
+    await batch.commit();
+  }
+}
+
+export const deleteUserAccount = onRequest(
+  {
+    cors: false
+  },
+  async (req, res) => {
+    if (req.method !== "POST") {
+      res.status(405).json({ deleted: false, error: "method_not_allowed" });
+      return;
+    }
+
+    const token = extractBearerToken(req.headers.authorization);
+    if (!token) {
+      res.status(401).json({ deleted: false, error: "missing_auth_token" });
+      return;
+    }
+
+    let uid = "";
+    try {
+      const decoded = await auth.verifyIdToken(token, true);
+      uid = decoded.uid;
+    } catch (err) {
+      logger.warn("deleteUserAccount token verification failed", err);
+      res.status(401).json({ deleted: false, error: "invalid_or_expired_token" });
+      return;
+    }
+
+    if (!uid) {
+      res.status(401).json({ deleted: false, error: "invalid_uid" });
+      return;
+    }
+
+    try {
+      const userRef = db.collection("users").doc(uid);
+      const userSnap = await userRef.get();
+      const extraPaths: string[] = [];
+      if (userSnap.exists) {
+        const photoStoragePath = userSnap.data()?.photoStoragePath;
+        if (typeof photoStoragePath === "string" && photoStoragePath.trim()) {
+          extraPaths.push(photoStoragePath.trim());
+        }
+      }
+
+      const [
+        fcmTokensSnap,
+        membershipsSnap,
+        watchersSnap,
+        ticketsSnap,
+        notificationsSnap
+      ] = await Promise.all([
+        userRef.collection("fcm_tokens").get(),
+        db.collection("team_memberships").where("userId", "==", uid).get(),
+        db.collection("team_reopen_watchers").where("userId", "==", uid).get(),
+        db.collection("support_tickets").where("userId", "==", uid).get(),
+        db.collection("notifications").where("recipientUserId", "==", uid).get()
+      ]);
+
+      const affectedTeamIds = collectAffectedTeamIdsForDeletedUser(
+        membershipsSnap.docs.map((d) => {
+          const m = d.data();
+          return {
+            teamId: String(m.teamId || ""),
+            userId: String(m.userId || uid),
+            status: String(m.status || "")
+          };
+        }),
+        uid
+      );
+
+      // Delete owned Storage objects across all pages cleanly without blocking if bucket is empty
+      try {
+        const bucket = storage.bucket();
+        const collectedFiles: Array<{ name: string; ownerId: string }> = [];
+        let pageToken: string | undefined = undefined;
+        do {
+          const [files, nextQuery] = await bucket.getFiles({
+            maxResults: 500,
+            autoPaginate: false,
+            ...(pageToken ? { pageToken } : {})
+          });
+          for (const f of files) {
+            collectedFiles.push({
+              name: f.name,
+              ownerId: typeof f.metadata?.metadata?.ownerId === "string" ? f.metadata.metadata.ownerId : ""
+            });
+          }
+          pageToken = (nextQuery as { pageToken?: string } | undefined)?.pageToken;
+        } while (pageToken);
+
+        const ownedNames = selectOwnedStorageObjectNames(collectedFiles, uid, extraPaths);
+        await Promise.allSettled(
+          ownedNames.map((fileName) => bucket.file(fileName).delete({ ignoreNotFound: true }))
+        );
+      } catch (storageErr) {
+        logger.warn("Storage cleanup warning during deleteUserAccount", { uid, storageErr });
+      }
+
+      const refsToDelete: FirebaseFirestore.DocumentReference[] = [
+        ...fcmTokensSnap.docs.map((d) => d.ref),
+        ...membershipsSnap.docs.map((d) => d.ref),
+        ...watchersSnap.docs.map((d) => d.ref),
+        ...ticketsSnap.docs.map((d) => d.ref),
+        ...notificationsSnap.docs.map((d) => d.ref),
+        userRef
+      ];
+
+      await deleteDocRefsInBatches(refsToDelete);
+
+      // Recompute memberCount on affected teams based on remaining active memberships
+      for (const teamId of affectedTeamIds) {
+        const remainingSnap = await db
+          .collection("team_memberships")
+          .where("teamId", "==", teamId)
+          .where("status", "in", ["active", "approved"])
+          .get();
+        await db.collection("teams").doc(teamId).set(
+          {
+            memberCount: remainingSnap.size,
+            updatedAt: FieldValue.serverTimestamp()
+          },
+          { merge: true }
+        );
+      }
+
+      // Finally delete the Firebase Authentication record
+      await auth.deleteUser(uid);
+      logger.info("Deleted Firebase account and user data", { uid, affectedTeams: affectedTeamIds.length });
+      res.status(200).json({ deleted: true });
+    } catch (err) {
+      logger.error("deleteUserAccount failed", { uid, err });
+      res.status(500).json({ deleted: false, error: "deletion_failed" });
+    }
+  }
+);
+

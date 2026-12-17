@@ -65,10 +65,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.BlackseaRepository
 import com.example.model.SharedProjectFile
+import com.example.model.UgcReportTargetType
 import com.example.model.UserProfile
+import com.example.ui.components.BlockUserConfirmDialog
 import com.example.ui.components.FileUploadProgressDialog
 import com.example.ui.components.InAppFileViewerDialog
 import com.example.ui.components.SharedFileCard
+import com.example.ui.components.UgcReportDialog
+import com.example.ui.components.UgcTermsAcceptanceDialog
 import com.example.ui.theme.ElectricBlue
 import com.example.ui.theme.blackseaColors
 import com.example.util.downloadFileToDevice
@@ -106,14 +110,28 @@ fun FilesScreen(
         chipRowState.animateScrollToItem(pagerState.currentPage)
     }
 
-    val files by remember(activeTeamId) {
+    val blockedIds = remember(currentUserProfile?.blockedUserIds) {
+        currentUserProfile?.blockedUserIds.orEmpty().toSet()
+    }
+    val currentUid = currentUserProfile?.userId?.ifBlank { currentUserProfile.id }.orEmpty()
+
+    val files by remember(activeTeamId, blockedIds) {
         repository.observeSharedFiles(teamId = activeTeamId)
     }.collectAsState(initial = emptyList())
+    val visibleFiles = remember(files, blockedIds) {
+        if (blockedIds.isEmpty()) files else files.filter { it.uploadedById !in blockedIds }
+    }
 
-    // File Preview Modal & Delete Confirmation
+    // File Preview Modal, UGC Safety & Delete Confirmation
     var activePreviewFile by remember { mutableStateOf<SharedProjectFile?>(null) }
     var fileToDelete by remember { mutableStateOf<SharedProjectFile?>(null) }
     var isDeletingFile by remember { mutableStateOf(false) }
+    var showUgcTermsGate by remember { mutableStateOf(false) }
+    var isAcceptingTerms by remember { mutableStateOf(false) }
+    var fileToReport by remember { mutableStateOf<SharedProjectFile?>(null) }
+    var isSubmittingReport by remember { mutableStateOf(false) }
+    var userToBlock by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var isBlockingUser by remember { mutableStateOf(false) }
 
     var scopeFilter by remember { mutableStateOf("all") } // all, general, subteam, project
     var uploadScopeType by remember { mutableStateOf("general") }
@@ -240,8 +258,8 @@ fun FilesScreen(
                     .fillMaxWidth()
             ) { pageIndex ->
                 val pageTypeFilter = fileTypes[pageIndex]
-                val pageFiles = remember(files, pageTypeFilter, scopeFilter) {
-                    files.filter { file ->
+                val pageFiles = remember(visibleFiles, pageTypeFilter, scopeFilter) {
+                    visibleFiles.filter { file ->
                         val matchesType = when (pageTypeFilter) {
                             "Hepsi" -> true
                             "Kod" -> file.fileType == "code"
@@ -298,7 +316,8 @@ fun FilesScreen(
                             items = pageFiles,
                             key = { index, file -> "${file.id.ifBlank { file.fileName }}_$index" }
                         ) { _, file ->
-                            val canDelete = isManager || file.uploadedById == currentUserProfile?.userId || file.uploadedById == currentUserProfile?.id
+                            val canDelete = isManager || file.uploadedById == currentUid
+                            val canReportOrBlock = file.uploadedById.isNotBlank() && file.uploadedById != currentUid
                             SharedFileCard(
                                 file = file,
                                 onOpenFile = { activePreviewFile = it },
@@ -308,6 +327,11 @@ fun FilesScreen(
                                 canDelete = canDelete,
                                 onDelete = {
                                     fileToDelete = file
+                                },
+                                canReportOrBlock = canReportOrBlock,
+                                onReportFile = { fileToReport = file },
+                                onBlockUploader = {
+                                    userToBlock = file.uploadedById to file.uploadedByName.ifBlank { "Kullanıcı" }
                                 }
                             )
                         }
@@ -319,7 +343,11 @@ fun FilesScreen(
         // Floating Action Button to pick & upload photo/video or general file
         FloatingActionButton(
             onClick = {
-                showPickerOptions = true
+                if (currentUserProfile?.hasAcceptedCurrentUgcTerms() == true) {
+                    showPickerOptions = true
+                } else {
+                    showUgcTermsGate = true
+                }
             },
             containerColor = ElectricBlue,
             contentColor = Color.White,
@@ -560,6 +588,80 @@ fun FilesScreen(
                         Text("Vazgeç")
                     }
                 }
+            )
+        }
+
+        if (showUgcTermsGate && currentUid.isNotBlank()) {
+            UgcTermsAcceptanceDialog(
+                isSubmitting = isAcceptingTerms,
+                onAccept = {
+                    isAcceptingTerms = true
+                    scope.launch {
+                        val res = repository.acceptUgcTerms(currentUid)
+                        isAcceptingTerms = false
+                        if (res.isSuccess) {
+                            showUgcTermsGate = false
+                            showPickerOptions = true
+                        } else {
+                            Toast.makeText(context, sanitizeUserErrorMessage(res.exceptionOrNull()), Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                },
+                onDismiss = { if (!isAcceptingTerms) showUgcTermsGate = false }
+            )
+        }
+
+        fileToReport?.let { target ->
+            UgcReportDialog(
+                targetType = UgcReportTargetType.FILE,
+                targetAuthorName = target.uploadedByName,
+                targetPreview = target.fileName,
+                isSubmitting = isSubmittingReport,
+                onSubmit = { reason, details ->
+                    isSubmittingReport = true
+                    scope.launch {
+                        val res = repository.submitUgcReport(
+                            teamId = activeTeamId,
+                            targetType = UgcReportTargetType.FILE,
+                            targetId = target.id,
+                            reportedUserId = target.uploadedById,
+                            reportedUserName = target.uploadedByName,
+                            reason = reason,
+                            details = details,
+                            targetPreview = target.fileName
+                        )
+                        isSubmittingReport = false
+                        if (res.isSuccess) {
+                            fileToReport = null
+                            Toast.makeText(context, "İçerik gizlilik içinde yöneticilere bildirildi.", Toast.LENGTH_SHORT).show()
+                        } else {
+                            Toast.makeText(context, sanitizeUserErrorMessage(res.exceptionOrNull()), Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                },
+                onDismiss = { if (!isSubmittingReport) fileToReport = null }
+            )
+        }
+
+        userToBlock?.let { (targetUid, targetName) ->
+            BlockUserConfirmDialog(
+                targetUserName = targetName,
+                isSubmitting = isBlockingUser,
+                onConfirm = {
+                    if (currentUid.isBlank()) return@BlockUserConfirmDialog
+                    isBlockingUser = true
+                    scope.launch {
+                        val res = repository.blockUser(currentUid, targetUid)
+                        isBlockingUser = false
+                        if (res.isSuccess) {
+                            userToBlock = null
+                            Toast.makeText(context, "$targetName engellendi.", Toast.LENGTH_SHORT).show()
+                        } else {
+                            Toast.makeText(context, sanitizeUserErrorMessage(res.exceptionOrNull()), Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                },
+                onDismiss = { if (!isBlockingUser) userToBlock = null }
             )
         }
     }

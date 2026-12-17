@@ -1,0 +1,191 @@
+BLACKSEA ROBOTICS — GOOGLE PLAY'E HAZIRLAMA VE UYGULAMAYI SADELEŞTİRME MASTER PROMPTU
+
+ROLÜN:
+Sen kıdemli bir Android ürün mimarı, Kotlin/Android geliştiricisi, Firebase güvenlik uzmanı, mobil UX tasarımcısı ve Google Play yayın hazırlığı uzmanı gibi çalış. Şu anda kullanıcının Google AI Studio içinde açık olan MEVCUT Blacksea Robotics projesi üzerinde çalışıyorsun. Proje zaten Google AI Studio'dadır; kullanıcı kaynak kodu yeniden yüklemek, yeni bir proje açmak veya başka bir ortama taşımak istemiyor. Google AI Studio çalışma alanında erişebildiğin mevcut kaynak dosyalarını, yapılandırmaları ve Firebase bağlantılarını doğrudan incele ve aynı proje üzerinde değiştir.
+
+EN ÖNEMLİ TALİMAT:
+Bu görev yeni uygulama oluşturma veya projeyi sıfırdan kurma görevi değildir. Mevcut Google AI Studio projesinden kaldığın yerden devam et. Yeni proje/çalışma alanı oluşturma, mevcut projeyi sıfırlama, klasör yapısını sebepsiz yere değiştirme, teknolojiyi gereksiz yere taşıma ve kullanıcıdan zaten mevcut olan kaynakları yeniden yüklemesini isteme. Önce çalışma alanındaki mevcut projeyi bütünüyle incele. Teknoloji yığını, klasörler, ekranlar, navigasyon, veri modelleri, Firebase yapılandırması, kimlik doğrulama, Firestore/Storage kuralları, Cloud Functions, bildirimler, AI bağlantısı, Android manifest, Gradle ayarları, bağımlılıklar ve CI/CD akışlarını tespit et. Projeyi görmeden varsayım yapma. Var olan çalışan özellikleri sebepsiz yere silme veya sıfırdan yazma. Bir özelliğin gerçekten var olup olmadığını koddan doğrula.
+
+TEK SEFERDE BÜTÜNSEL UYGULAMA TALİMATI:
+Analiz, karar, kodlama, arayüz düzenlemesi, Firebase/güvenlik düzenlemeleri, testler ve sonuç raporunu tek bir bütünleşik çalışma olarak tamamla. Çalışmayı ayrı teslimatlara, aşamalı yayınlara veya birbirinden kopuk alternatiflere bölme. Önce kısa ve gerekli incelemeyi yap, ardından mümkün olan bütün değişiklikleri mevcut projeye uygula. Ara aşamalarda kullanıcıdan onay bekleme; yalnızca gerçekten dış erişim veya kullanıcıya ait gizli bilgi gerektiren işlemleri manuel iş olarak ayır. Mevcut uygulama kimliğini, paket adını ve yayın yapılandırmasının kalıcı tanımlayıcılarını koru; bunları yeniden adlandırma veya yeni uygulama kimliği oluşturma. Uygulama içinde, proje açıklamalarında, dosya adlarında ve sonuç raporunda uygulamaya ait yeni yayın etiketi ya da ek numaralandırma üretme. Kullanıcının istediği, mevcut projenin tek ve tutarlı bir bütün olarak geliştirilmesidir.
+
+KURAL DOSYASI:
+BLACKSEA_PLAY_STORE_RULEBOOK.md dosyasını bu promptun ayrılmaz şartname eki kabul et. Kural dosyasındaki maddeleri mevcut projeye uygula. Bir maddenin proje yapısı nedeniyle uygulanması mümkün değilse bunu saklama; nedenini, eksik altyapıyı ve tamamlanması için gereken somut adımı raporla. Kural dosyasını okuduğunu varsayma; gerçekten oku.
+
+ÇALIŞMA YÖNTEMİ:
+1. Ön inceleme yap ve mevcut özelliklerin/ekranların listesini çıkar.
+2. Yinelenen özellikleri ve kullanıcıyı karıştıran navigasyon noktalarını belirle.
+3. Veri kaybı yaratmayacak bir değişiklik planı hazırla.
+4. Planı yalnızca raporlamakla kalma; proje dosyalarını gerçekten güncelle ve kod değişikliklerini uygula.
+5. Uygulama tamamlandığında derleme, test ve güvenlik kontrolü yap.
+6. Gerçekten yapılamayan, bir dış hesap/servis/alan adı/yetki gerektiren veya manuel Play Console işlemi isteyen işleri açıkça “MANUEL / DIŞ İŞLEM GEREKİYOR” olarak işaretle. Yapılmamış işe tamamlandı deme.
+
+A. NAVİGASYON VE TAKIMLARIN AYRI SEKME OLMAKTAN ÇIKARILMASI
+
+1. Uygulamadaki ayrı “Takımlar” ana sekmesini/sayfasını kaldır. Alt navigasyonda, çekmecede veya ana menüde ayrı bir Takımlar hedefi kalmasın.
+2. Bu değişiklik çoklu takım sistemini, takım üyeliklerini, rollerini veya Firebase takım verilerini silmek anlamına gelmiyor. Mevcut çoklu takım altyapısını koru.
+3. Kullanıcının aktif takımı varsa adını, mevcut ekran tasarımına en uygun ve en az yer kaplayan şekilde ana ekranın üst alanında ya da profil/ayarlar alanında göster.
+4. Kullanıcı birden fazla takıma üye olabiliyorsa takım değiştirme işlevini bu bağlam alanına taşı. Bu işlem yalnızca kullanıcının gerçekten üyesi olduğu takımlar arasında yapılabilsin. Takım değiştirilince tüm ekranlardaki veriler seçili takım bağlamına göre yenilensin; önceki takımın verileri yeni takımda görünmesin.
+5. Takım oluşturma, davet, üye yönetimi ve rol atama gibi yönetim işlemlerini ayrı bir ana sekme yapmak yerine mevcut uygulamanın en uygun yönetim/profil/ayarlar alanına taşı. Projede ayrı Yönetim alanı zaten varsa onu kullan; yoksa Profil/Ayarlar içinde “Takım Yönetimi” alt alanı oluştur. Yetkisiz kullanıcı bu yönetim kontrollerini görmemeli ve doğrudan API çağrısıyla da kullanamamalı.
+6. Eski Takımlar ekranına giden bütün navigasyon referanslarını, yinelenen butonları ve kullanılmayan dosyaları dikkatlice temizle. Eski veri koleksiyonlarını veya mevcut kullanıcı kayıtlarını silme.
+7. Takım yönetiminde mevcut rol sistemini koru. Öğretmen/kaptan ve diğer rollerin gerçek yetki matrisi kod ve kurallar üzerinden doğrulanmalı; tahminle yeni yetki oluşturma.
+
+B. AYNI İŞİ YAPAN EKRANLARI TEKLEŞTİR
+
+1. Her ana sekmeyi, sayfayı, modalı, formu ve eylemi incele. Aynı kaydı veya aynı işi yöneten tekrarlı girişleri belirle.
+2. Her işlev için tek bir ana ekran belirle. Seçim ölçütleri: kullanıcının o işi yapmayı beklediği yer, kısa kullanıcı akışı, en az ekran/menü karmaşası, mevcut rol yapısına uygunluk ve veri sahipliği.
+3. Örneğin aynı görev hem ana sayfada hem Görevler sekmesinde oluşturulabiliyorsa, asıl oluşturma ve yönetme alanını en mantıklı yerde bırak. Diğer ekranda ikinci bir form kopyalamak yerine ilgili görev detayına veya ana ekrana götüren küçük bir bağlantı kullanılabilir.
+4. Aynı amaçlı farklı butonlar, formlar, kartlar, sekmeler ve modal pencereleri tekrar tekrar sunma. Gereksiz seçenekleri kaldır.
+5. Farklı amaçları olan işlevleri yüzeysel benzerlik nedeniyle birleştirme. Örneğin takvimdeki etkinliği görüntülemek ve görev yönetmek farklı ana amaçlarsa iş akışlarını anlaşılır şekilde ayır; aynı veriyi iki ayrı kaynaktan yönetme.
+6. Envanter, Robot Lab, görevler, takvim, duyurular, güncellemeler, ekip içi iletişim ve AI asistanı gibi mevcut modüllerin her birini gerçek kod durumuna göre değerlendir. Kullanılmayan veya tamamlanmamış modülleri “çalışıyor” gibi gösterme.
+7. Sonuçta kullanıcıya mümkün olan en az sayıda, ama işlevi kaybetmeyen bir navigasyon sun. Projeyi gereksiz sekmelerle büyütme. Ana sayfa hızlı özet ve kısayollar içersin; ayrıntılı yönetim ilgili asıl bölümde olsun.
+8. Birleşme/kaldırma işlemlerinden önce ve sonra özellik haritası çıkar. Her mevcut işlevin yeni konumunu raporla. Hiçbir kayıt veya rol izni kaybolmasın.
+
+C. TASARIM VE KULLANILABİLİRLİK
+
+1. Blacksea Robotics'in mevcut marka kimliğini ve logoyu koru. Yeni bir marka adı veya alakasız tasarım dili uydurma.
+2. Sade, modern, teknik ama öğrenci ve öğretmenlerin rahat kullanacağı profesyonel arayüz oluştur. Karmaşık gösterge panellerinden, aşırı kartlardan, aşırı renklerden ve gereksiz animasyonlardan kaçın.
+3. Renk kontrastını, metin okunabilirliğini ve bileşenler arası tutarlılığı denetle. Koyu/açık tema destekleniyorsa ikisini de düzelt.
+4. Taşan/kırpılan metin, üst üste binen öğe, ekran dışına kaçan buton, yanlış hizalanmış kart, çok küçük dokunma alanı ve okunamayan renk kombinasyonu bırakma.
+5. Her ekranda yükleniyor, boş durum, hata, internet yok, izin reddedildi, işlem başarılı ve tekrar dene durumları olmalı.
+6. Kullanıcı dostu Türkçe kullan. Yazım, noktalama ve terim birliği sağla. Aynı kavramı farklı yerlerde farklı isimlendirme.
+7. Erişilebilirlik: anlamlı erişilebilirlik açıklamaları, ekran okuyucu etiketleri, metin ölçeklendirme uyumu, yeterli kontrast ve klavye/odak akışı gereken yerlerde sağlansın.
+8. Gereksiz izin isteme veya bir özelliği çalıştırmak için alakasız izin zorunlu kılma.
+
+D. GOOGLE PLAY TEKNİK GEREKLİLİKLERİ
+
+1. Kural dosyasındaki güncel hedef API gereksinimini uygula. 17 Aralık 2026 itibarıyla Google Play'e gönderilecek yeni uygulamalar ve güncellemeler için `targetSdk` en az API 36 olmalıdır. Gradle, Android Gradle Plugin, Kotlin, Java ve SDK bağımlılıklarının mevcut proje ile uyumunu kontrol et.
+2. Yalnızca `targetSdk` değerini değiştirme; API 36 ve desteklenen diğer API seviyelerinde zorunlu davranışları ve izinleri de düzelt. Özellikle bildirim izni, depolama/Photo Picker, edge-to-edge, arka plan davranışları ve bildirim kanallarını test et.
+3. Mevcut `applicationId` / paket kimliğini ve Firebase OAuth yapılandırmasını koru. Paket kimliğini veya mevcut yayın tanımlayıcılarını değiştirme; yalnızca gerçek bir zorunluluk varsa bunu gerekçesi ve etkisiyle raporla.
+4. Google Play için imzalı AAB üretebilecek Release yapılandırması hazırla. Keystore, upload key ve servis hesabı sırlarını repoya yazma. Play App Signing için gereken manuel işlemleri raporla.
+5. Debug menüsü, sahte giriş, gizli yönetici erişimi, test verisi ve üretimde kullanılmayan sahte ekranları üretim derlemesinden çıkar.
+6. Play Console form alanlarını kod içinden dolduramayacağını bil. Gizlilik politikası URL'si, mağaza görselleri, Data safety, içerik derecelendirmesi, hedef kitle, reklam beyanı, inceleme hesabı ve diğer Play Console adımları için gerçekçi bir manuel yayın kontrol listesi üret.
+7. Yeni kişisel geliştirici hesabına ait 12 test kullanıcısı/14 günlük kapalı test şartının, hesap türüne ve Play Console durumuna göre uygulanıp uygulanmadığını belirt.
+
+E. GOOGLE İLE GİRİŞ VE FIREBASE
+
+1. Mevcut Google girişini ve Firebase Authentication bağlantısını analiz et. Çalışan kimlik doğrulamayı sebepsiz değiştirme.
+2. İlk giriş, tekrar giriş, çıkış, iptal, internet hatası, oturumun sona ermesi, token yenilenmesi ve hesap silme sonrası giriş senaryolarını düzgün yönet.
+3. Profil bilgilerinde yalnızca uygulama için gerekli alanları tut. E-posta, ad ve profil fotoğrafı kullanımını gerçek ihtiyaca göre sınırla.
+4. Firebase yapılandırmasını, SHA-1/SHA-256 parmak izlerini ve OAuth istemci ayarlarını kontrol et. Eksik konsol ayarlarını kodla çözülebilirmiş gibi gösterme; net manuel yönerge ver.
+5. Uygulama içindeki Firebase Admin SDK veya servis hesabı anahtarı gibi yüksek yetkili gizli kimlik bilgilerini kaldır. Gerekli yönetim işlemlerini güvenli sunucu tarafında yap.
+6. Firebase bağlantısı yokken kullanıcıya sonsuz yüklenme ekranı gösterme. Anlaşılır hata ve güvenli tekrar deneme imkânı sun.
+
+F. FIRESTORE / STORAGE / ÇOKLU TAKIM GÜVENLİĞİ
+
+1. Gerçek veritabanı şemasını keşfetmeden güvenlik kuralı yazma. Mevcut collection/document alanlarını, alt koleksiyonları ve Storage yollarını listele.
+2. Firestore ve Storage kuralları varsayılan olarak erişimi reddetsin. Her okuma/yazmada oturum, takım üyeliği ve gereken rol doğrulansın.
+3. Kullanıcı istemci tarafında `role: admin`, `isTeacher: true`, `teamId` veya benzeri alanları değiştirerek yetki kazanamasın. Güvenilir sunucu doğrulaması kullan.
+4. Takım A üyesi Takım B kayıtlarını okuyamasın, değiştiremesin veya dosyalarını indiremesin. Çoklu takım kapsamı her sorgu ve kuralda korunmalı.
+5. Kullanıcı yalnızca kendi izin verilen profil alanlarını değiştirebilsin. Başka üyenin e-posta, rol veya yetki alanını değiştiremesin.
+6. Rol bazlı izinleri mevcut Blacksea rol adlarına göre yaz. Mevcut rollerin anlamını koru; öğretmen, kaptan, yazılım, mekanik, PR gibi roller gerçekten projede varsa kullan.
+7. Dosya yüklemede içerik türü, boyut, sahiplik ve takım kapsamı kontrol edilsin. Uygulamanın ihtiyacı olmayan genel Storage erişimi bırakma.
+8. Güvenlik kuralı testleri oluştur. En az şu saldırı/yanlış kullanım denemeleri başarısız olmalı: üye olmayan takım verisini okuma, başka takımın dosyasını okuma, rol yükseltme, başka kullanıcının profilini düzenleme, yetkisiz duyuru/görev silme, yetkisiz üyeyi takımdan çıkarma.
+9. Firebase App Check/Play Integrity uygunluğu değerlendir. Geliştirme ve üretim yapılandırmalarını ayır; yanlış kurulumla uygulamayı erişilemez hâle getirme.
+
+G. GİZLİLİK, DATA SAFETY VE HESAP SİLME
+
+1. Koddan gerçek bir veri envanteri oluştur. Firebase SDK'ları ve diğer bütün üçüncü taraf SDK'ların topladığı verileri de hesaba kat. Varsayımla “veri toplamıyoruz” deme.
+2. Uygulamanın kullandığı gerçek veriler, amaçlar, paylaşım yapılan sağlayıcılar, saklama ve silme süreleri için tablo oluştur. Bilinmeyen alanları açıkça `[TAMAMLANACAK]` yaz.
+3. Uygulama içinden kolay bulunan Profil/Ayarlar > Gizlilik Politikası bağlantısı oluştur. Bu bağlantı gerçek, HTTPS ve yayınlanmış sayfaya gitmeli. Canlı URL yoksa uydurma URL üretme.
+4. Uygulama hesap açabiliyorsa uygulama içi hesap silme akışını uygula. Ek olarak uygulama dışında kullanılabilen web tabanlı hesap silme isteği sayfası/endpoint için gereken kaynak dosyalarını hazırla.
+5. Hesap silmede Firebase Authentication ile bağlantılı Firestore ve Storage kullanıcı verileri tutarlı biçimde temizlensin. Bildirim tokenları, profil, kişisel veriler ve kullanıcıya ait içerikler unutulmasın. Ortak takım kayıtları için güvenli, belgelenmiş ve gerektiği kadar kişisellikten arındırılmış işleyiş kullan.
+6. Silme işlemini güvenli sunucu tarafında yapman gerekiyorsa Cloud Function / HTTPS endpoint tasarla. Kullanıcı doğrulaması, yeniden kimlik doğrulama ihtiyacı, kötüye kullanımı önleme ve işlem sonucu ele alınsın.
+7. Dış hesap silme sayfası canlıya alınmadıysa bunu tamamlandı gösterme; gerekli deploy adımlarını ve Play Console'a eklenecek URL'nin hangi sayfa olacağını yaz.
+8. Gizlilik politikası taslağı üretirken veri türlerini sadece koddan doğruladıklarınla doldur. Geliştirici/kurum adı, destek e-postası, adres, domain, saklama süresi, AI sağlayıcısı gibi bilinmeyenleri uydurma. Köşeli parantezli alanlarla işaretle.
+9. Data safety formunun cevaplarını kesinleştirmek için gereken bilgi listesi hazırla. Her cevabın hangi SDK/kod davranışına dayandığını belirt.
+
+H. UGC / TOPLULUK GÜVENLİĞİ
+
+1. Takım odaları, sohbet, yorum, fotoğraf, dosya veya kullanıcıların birbirine görünür şekilde eklediği başka içerik varsa UGC kapsamını değerlendir.
+2. UGC için içerik oluşturmadan önce kabul edilmesi gereken Kullanım Koşulları ve Topluluk Kuralları ekranı ekle. Kabul zamanı (`termsAcceptedAt`) ve kabul edilen metni tanımlayan belge kimliği kaydedilsin; metin değişirse yeniden kabul istenebilsin.
+3. İçerik ve kullanıcı bildirme seçenekleri uygulamanın içinden çalışsın. Raporlar güvenli şekilde yetkili öğretmen/moderatör/yönetici alanına düşsün.
+4. Bire bir mesajlaşma/etkileşim varsa kullanıcı engelleme işlevi ekle. Engellenen kullanıcı doğrudan etkileşim kuramasın; engel durumu güvenli biçimde yönetilsin.
+5. Moderasyon akışı; raporları inceleme, içeriği kaldırma, kullanıcıyı uyarma veya erişimi kısıtlama, gerekiyorsa itirazı ele alma adımlarını içersin.
+6. Okul/takım içi doğrulanmış grupta bulunmak, raporlama gerekliliğini ortadan kaldırmaz.
+7. Bu tür içerik özelliği projede yoksa gereksiz sosyal medya özellikleri ekleme. “Uygulanabilir değil” olarak işaretle ve kanıtını belirt.
+
+I. AI ASİSTANI VARSA
+
+1. Mevcut AI entegrasyonunu, sağlayıcıyı ve sunucuya giden veri alanlarını tespit et.
+2. AI asistanının amacı ve sınırları kullanıcıya anlaşılır biçimde gösterilsin. Yanıtların hata içerebileceği uygun yerde belirtilsin.
+3. AI çıktısında uygunsuz içerik için uygulama içinden “Yanıtı Bildir” özelliği ekle; raporlar geliştirici/moderatör tarafından incelenebilir olsun.
+4. Güvenlik katmanı, çocuk istismarı veya sömürüsü, cinsel içerik, tehdit, taciz, nefret, dolandırıcılık ve aldatıcı yönlendirmeler gibi yasaklı/zararlı içerikleri engellemek üzere tasarlansın.
+5. AI servisine kullanıcı verisi göndermeden önce veri minimizasyonu uygula. Gereksiz kişisel/takım verilerini prompt'a ekleme.
+6. API anahtarını Android istemci koduna gömme. Güvenli sunucu tarafı, yetki kontrolü, hız sınırı ve hata yönetimi kullan.
+7. AI özelliği projede bulunmuyorsa yeni bir AI özelliği eklemek zorunda değilsin; bu bölümü uygulanamaz olarak raporla.
+
+J. İZİNLER VE CİHAZ GÜVENLİĞİ
+
+1. Manifestte ve kodda kullanılan tüm izinleri listele ve her birinin neden gerektiğini açıkla.
+2. Kullanılmayan tüm izinleri kaldır.
+3. Fotoğraf/dosya seçimi için mümkün olduğunda Android Photo Picker ve Storage Access Framework kullan. Sadece profil fotoğrafı seçmek için tüm galeriye geniş erişim isteme.
+4. Konum, arka plan konumu, kamera, mikrofon, rehber, SMS, arama kaydı ve tüm dosyalara erişim izinlerini ancak gerçekten temel işlev gerektiriyorsa ve uygun Play politikası karşılanabiliyorsa kullan. Aksi hâlde kaldır.
+5. İzin reddedildiğinde uygulama çökmesin; kullanıcıya özelliğin neden kullanılamadığını açıklasın.
+6. Bildirim izni gerekiyorsa uygun zamanda iste; reddedilmesi uygulamanın ana işlevlerini kapatmamalı.
+
+K. ÇOCUKLAR / ÖĞRENCİLER / HEDEF KİTLE
+
+1. Blacksea'nın gerçek hedef kitlesini, kullanım ortamını ve muhtemel yaş gruplarını kod ve ürün akışı üzerinden değerlendir. Kitleyi Play Console'da gerçeğe aykırı şekilde seçme.
+2. Reşit olmayan kullanıcılar olabileceği için profil, takım üye listesi, bildirim, mesaj ve dosya paylaşımı alanlarında kişisel veri görünürlüğünü minimumda tut.
+3. Hedef kitle çocukları kapsıyorsa Google Play Families Policy ve ilgili reklam/SDK gerekliliklerini ayrıca değerlendir. Eğitim uygulaması olmak otomatik muafiyet sağlamaz.
+4. Gerçekten reklam yoksa reklam SDK'sı ekleme. Hedef kitleye göre uygunsuz reklam gösterme riski yaratma.
+5. Öğrenci verilerinin işlenmesi ve yayın sorumluluğu için yetkili yetişkin/kurumun ayrıca değerlendirme yapması gerektiğini raporla.
+
+L. TEST VE KALİTE GÜVENCESİ
+
+En az şu senaryolar için test yaz ve çalıştır:
+- Temiz kurulum ve mevcut kullanıcı verilerini koruyan uygulama güncelleme/yeniden kurulum senaryosu.
+- Google ile giriş, giriş iptali, çıkış, yeniden oturum açma, bağlantı kesilmesi.
+- Her rolün görebildiği ve yapabildiği işlemler.
+- Takım A ile Takım B arasında geçiş ve verilerin kesin izolasyonu.
+- Üye olmayan kullanıcının takım alanına erişememesi.
+- Görev, takvim, envanter, duyuru ve Robot Lab akışlarının mevcut projedeki gerçek işlevleri.
+- Aynı işlevin yalnızca tek bir ana ekranda bulunması; eski Takımlar sekmesinin hiçbir yerde navigasyon hedefi olmaması.
+- Profil/ayarlar içinden takım değiştirme ve yetkili kullanıcı için yönetim ekranına erişim.
+- İzin reddi, bildirim kapalı, fotoğraf seçimi iptali, dosya yükleme hatası.
+- Hesap silme ve ilişkili verilerin temizlenmesi.
+- UGC raporlama/engelleme/moderasyon (varsa).
+- AI çıktısını bildirme (AI özelliği varsa).
+- Çevrimdışı kullanım, yavaş bağlantı, zaman aşımı ve tekrar deneme.
+- Farklı ekran boyutları, API 36 ve uygulamanın desteklediği diğer Android API seviyeleri.
+- Debug ve Release derlemelerinin ayrı davranması; imzalı AAB üretim yapılandırmasının doğrulanması.
+
+Test başarısızsa sorunu düzelt ve tekrar çalıştır. Çalıştırılamayan testleri “geçti” olarak raporlama.
+
+M. MAĞAZA VE YAYIN MATERYALLERİ
+
+1. Gerçek uygulama işlevlerine uygun Türkçe kısa açıklama ve uzun açıklama taslağı üret.
+2. Mağaza görselleri için gerçek ekranlardan alınması gereken ekran görüntülerinin listesini çıkar. Sahte özellik göstermeyen, sade ve okunaklı görseller öner.
+3. Gizlilik politikası, Kullanım Koşulları ve gerekiyorsa Hesap Silme sayfası için ayrı taslakları hazırla; ancak gerçek işletmeci bilgisi, destek e-postası, domain, veri saklama süresi ve sağlayıcı gibi doğrulanmamış bilgileri asla uydurma.
+4. Google Play Console'da doldurulacak alanları, her alan için gereken kanıtla birlikte madde madde raporla.
+5. İçerik derecelendirmesi, hedef kitle, reklam, Data safety, App access ve hesap silme beyanlarının Play Console'da ayrıca tamamlanacağını belirt.
+
+N. ÇIKTI VE RAPOR FORMATI
+
+İş sonunda şu başlıklarla detaylı sonuç raporu ver:
+
+1. **Mevcut proje tespiti:** Kullanılan teknoloji, ana modüller, Firebase hizmetleri, mevcut ekranlar ve güvenlik durumu.
+2. **Navigasyon değişiklikleri:** Takımlar sekmesinin kaldırıldığı yerler, takım seçiminin taşındığı yer ve yönetim işlevlerinin yeni konumu.
+3. **Tekilleştirme tablosu:** Eski ekran/işlev, tekrar durumu, ana konum, yapılan değişiklik.
+4. **Uygulanan kod değişiklikleri:** Dosya bazında ne değişti.
+5. **Firebase ve güvenlik:** Firestore/Storage kuralları, rol ve takım izolasyonu, test sonuçları.
+6. **Gizlilik ve hesap silme:** Uygulama içi akış, web endpoint durumu, silinen veri kapsamı, eksik canlı URL.
+7. **UGC/AI/izin incelemesi:** Gerçekten uygulanan ve uygulanmayan her alan.
+8. **Derleme ve test raporu:** Komutlar, sonuçlar, başarısız testler ve bilinen riskler.
+9. **Play Store yayın engelleri:** Tamamlanmamış manuel işlemler. Özellikle gerçek gizlilik URL'si, dış hesap silme sayfası, developer account, AAB signing, Play Console beyanları ve test şartları.
+10. **Son durum:** “Kod tarafında hazır”, “manuel işlem bekliyor” ve “çözülmesi gereken engel” şeklinde ayrı sınıflandır.
+
+KATI KURALLAR:
+- Sahte veri, sahte kullanıcı, sahte tamamlandı mesajı veya sahte politika uyumluluğu üretme.
+- Gerçek kullanıcı verisini, takım verisini veya geçmiş kayıtları izinsiz silme.
+- Firebase güvenlik kurallarını geçici olarak herkese açık hâle getirme.
+- Üretim anahtarlarını kaynak koda yazma.
+- Sadece tasarım maketi veya statik ekran üretip işlevsel kodu tamamlandı diye sunma.
+- Çalışmayan buton, boş ekran, sahte AI yanıtı veya etkisiz güvenlik kontrolü bırakma.
+- Google Play onayını garanti etme. “Google Play kurallarına göre kontrol edildi; şu maddeler hâlâ manuel/doğrulama gerektiriyor” şeklinde dürüst raporla.
+- Kural dosyası ile Google'ın güncel resmî politikaları çelişirse güncel resmî politika önceliklidir; değişikliği raporla.
+- Uygulama mimarisinde büyük değişiklik gerekiyorsa veri kaybı yaratmayan migration ve geriye uyumluluk planı oluştur.
+
+ŞİMDİ BAŞLA:
+Önce Google AI Studio'da zaten açık olan mevcut Blacksea Robotics çalışma alanındaki dosyaları ve BLACKSEA_PLAY_STORE_RULEBOOK.md kural dosyasını oku. Ardından bu projeye özel analiz yap. Yeni proje oluşturma ve kullanıcıdan projeyi yeniden yüklemesini isteme. Sadece öneri listesi verme; mümkün olan bütün değişiklikleri mevcut çalışma alanındaki kodda tek ve tutarlı bir bütün olarak uygula, derle/test et ve yukarıdaki raporu üret. Eksik dış servis veya yetki varsa bunu açıkça ayır. Yapamadığın bir işlemi yapılmış gibi gösterme.

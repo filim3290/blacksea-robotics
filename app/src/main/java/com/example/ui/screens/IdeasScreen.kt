@@ -42,10 +42,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AttachFile
+import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.ChatBubbleOutline
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Flag
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -53,6 +56,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
@@ -71,6 +75,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -95,13 +100,17 @@ import com.example.data.BlackseaRepository
 import com.example.data.FileUploadResult
 import com.example.model.IdeaItem
 import com.example.model.SharedProjectFile
+import com.example.model.UgcReportTargetType
 import com.example.model.UserProfile
 import com.example.ui.components.AnimatedHeartLikeButton
+import com.example.ui.components.BlockUserConfirmDialog
 import com.example.ui.components.ExoVideoPlayerView
 import com.example.ui.components.IdeaCategoryBadge
 import com.example.ui.components.InAppFileViewerDialog
 import com.example.ui.components.MediaThumbnailPreview
 import com.example.ui.components.TeamBadge
+import com.example.ui.components.UgcReportDialog
+import com.example.ui.components.UgcTermsAcceptanceDialog
 import com.example.ui.components.UserRolesRow
 import com.example.ui.components.getFileIcon
 import com.example.ui.components.getFileIconColor
@@ -148,15 +157,29 @@ fun IdeasScreen(
         chipRowState.animateScrollToItem(pagerState.currentPage)
     }
 
+    val blockedIds = remember(currentUserProfile?.blockedUserIds) {
+        currentUserProfile?.blockedUserIds.orEmpty().toSet()
+    }
+    val currentUid = currentUserProfile?.userId?.ifBlank { currentUserProfile.id }.orEmpty()
+
     val allIdeas by remember(activeTeamId) {
         repository.observeIdeas(
             roomId = null,
             teamId = activeTeamId
         )
     }.collectAsState(initial = emptyList())
+    val visibleIdeas = remember(allIdeas, blockedIds) {
+        if (blockedIds.isEmpty()) allIdeas else allIdeas.filter { it.authorId !in blockedIds }
+    }
 
-    // Dialog state
+    // Dialog & UGC Safety states
     var showCreateDialog by remember { mutableStateOf(false) }
+    var showUgcTermsGate by remember { mutableStateOf(false) }
+    var isAcceptingTerms by remember { mutableStateOf(false) }
+    var ideaToReport by remember { mutableStateOf<IdeaItem?>(null) }
+    var isSubmittingReport by remember { mutableStateOf(false) }
+    var userToBlock by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var isBlockingUser by remember { mutableStateOf(false) }
 
     // Status change dialog
     var ideaToChangeStatus by remember { mutableStateOf<IdeaItem?>(null) }
@@ -216,8 +239,8 @@ fun IdeasScreen(
                     .fillMaxWidth()
             ) { pageIndex ->
                 val pageRoomId = roomOptions[pageIndex].first
-                val filteredIdeas = remember(allIdeas, pageRoomId) {
-                    if (pageRoomId == "all") allIdeas else allIdeas.filter { it.roomId == pageRoomId }
+                val filteredIdeas = remember(visibleIdeas, pageRoomId) {
+                    if (pageRoomId == "all") visibleIdeas else visibleIdeas.filter { it.roomId == pageRoomId }
                 }
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
@@ -477,17 +500,55 @@ fun IdeasScreen(
                                         }
                                     }
 
-                                    if (canDelete) {
-                                        IconButton(
-                                            onClick = { ideaToDelete = idea },
-                                            modifier = Modifier.size(32.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Default.Delete,
-                                                contentDescription = "Sil",
-                                                tint = ext.textMuted,
-                                                modifier = Modifier.size(18.dp)
-                                            )
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        if (idea.authorId.isNotBlank() && idea.authorId != currentUid) {
+                                            var showIdeaMenu by remember(idea.id) { mutableStateOf(false) }
+                                            Box {
+                                                IconButton(
+                                                    onClick = { showIdeaMenu = true },
+                                                    modifier = Modifier.testTag("idea_safety_menu_${idea.id}")
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Default.MoreVert,
+                                                        contentDescription = "Fikir Güvenlik Seçenekleri",
+                                                        tint = ext.textMuted,
+                                                        modifier = Modifier.size(18.dp)
+                                                    )
+                                                }
+                                                DropdownMenu(
+                                                    expanded = showIdeaMenu,
+                                                    onDismissRequest = { showIdeaMenu = false }
+                                                ) {
+                                                    DropdownMenuItem(
+                                                        text = { Text("İçeriği Bildir") },
+                                                        leadingIcon = { Icon(Icons.Default.Flag, contentDescription = null, tint = ext.dangerText) },
+                                                        onClick = {
+                                                            showIdeaMenu = false
+                                                            ideaToReport = idea
+                                                        }
+                                                    )
+                                                    DropdownMenuItem(
+                                                        text = { Text("Kullanıcıyı Engelle", color = ext.dangerText) },
+                                                        leadingIcon = { Icon(Icons.Default.Block, contentDescription = null, tint = ext.dangerText) },
+                                                        onClick = {
+                                                            showIdeaMenu = false
+                                                            userToBlock = idea.authorId to idea.authorName.ifBlank { "Kullanıcı" }
+                                                        }
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        if (canDelete) {
+                                            IconButton(
+                                                onClick = { ideaToDelete = idea }
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.Delete,
+                                                    contentDescription = "Sil",
+                                                    tint = ext.textMuted,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -501,7 +562,13 @@ fun IdeasScreen(
 
         // Floating Action Button to Add Idea
         FloatingActionButton(
-            onClick = { showCreateDialog = true },
+            onClick = {
+                if (currentUserProfile?.hasAcceptedCurrentUgcTerms() == true) {
+                    showCreateDialog = true
+                } else {
+                    showUgcTermsGate = true
+                }
+            },
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .padding(20.dp)
@@ -640,6 +707,80 @@ fun IdeasScreen(
             activeTeamId = activeTeamId,
             activeTeamName = activeTeamName,
             onDismiss = { activeIdeaForComments = null }
+        )
+    }
+
+    if (showUgcTermsGate && currentUid.isNotBlank()) {
+        UgcTermsAcceptanceDialog(
+            isSubmitting = isAcceptingTerms,
+            onAccept = {
+                isAcceptingTerms = true
+                scope.launch {
+                    val res = repository.acceptUgcTerms(currentUid)
+                    isAcceptingTerms = false
+                    if (res.isSuccess) {
+                        showUgcTermsGate = false
+                        showCreateDialog = true
+                    } else {
+                        Toast.makeText(context, sanitizeUserErrorMessage(res.exceptionOrNull()), Toast.LENGTH_SHORT).show()
+                    }
+                }
+            },
+            onDismiss = { if (!isAcceptingTerms) showUgcTermsGate = false }
+        )
+    }
+
+    ideaToReport?.let { target ->
+        UgcReportDialog(
+            targetType = UgcReportTargetType.IDEA,
+            targetAuthorName = target.authorName,
+            targetPreview = "${target.title}: ${target.description}",
+            isSubmitting = isSubmittingReport,
+            onSubmit = { reason, details ->
+                isSubmittingReport = true
+                scope.launch {
+                    val res = repository.submitUgcReport(
+                        teamId = activeTeamId,
+                        targetType = UgcReportTargetType.IDEA,
+                        targetId = target.id,
+                        reportedUserId = target.authorId,
+                        reportedUserName = target.authorName,
+                        reason = reason,
+                        details = details,
+                        targetPreview = target.title
+                    )
+                    isSubmittingReport = false
+                    if (res.isSuccess) {
+                        ideaToReport = null
+                        Toast.makeText(context, "İçerik gizlilik içinde yöneticilere bildirildi.", Toast.LENGTH_SHORT).show()
+                    } else {
+                        Toast.makeText(context, sanitizeUserErrorMessage(res.exceptionOrNull()), Toast.LENGTH_SHORT).show()
+                    }
+                }
+            },
+            onDismiss = { if (!isSubmittingReport) ideaToReport = null }
+        )
+    }
+
+    userToBlock?.let { (targetUid, targetName) ->
+        BlockUserConfirmDialog(
+            targetUserName = targetName,
+            isSubmitting = isBlockingUser,
+            onConfirm = {
+                if (currentUid.isBlank()) return@BlockUserConfirmDialog
+                isBlockingUser = true
+                scope.launch {
+                    val res = repository.blockUser(currentUid, targetUid)
+                    isBlockingUser = false
+                    if (res.isSuccess) {
+                        userToBlock = null
+                        Toast.makeText(context, "$targetName engellendi.", Toast.LENGTH_SHORT).show()
+                    } else {
+                        Toast.makeText(context, sanitizeUserErrorMessage(res.exceptionOrNull()), Toast.LENGTH_SHORT).show()
+                    }
+                }
+            },
+            onDismiss = { if (!isBlockingUser) userToBlock = null }
         )
     }
 }
@@ -1006,11 +1147,24 @@ fun IdeaCommentsBottomSheet(
     onDismiss: () -> Unit
 ) {
     val scope = rememberCoroutineScope()
-    val comments by remember(idea.id, activeTeamId) {
+    val blockedIds = remember(currentUserProfile?.blockedUserIds) {
+        currentUserProfile?.blockedUserIds.orEmpty().toSet()
+    }
+    val currentUid = currentUserProfile?.userId?.ifBlank { currentUserProfile.id }.orEmpty()
+    val rawComments by remember(idea.id, activeTeamId) {
         repository.observeIdeaComments(idea.id, teamId = activeTeamId)
     }.collectAsState(initial = emptyList())
+    val comments = remember(rawComments, blockedIds) {
+        if (blockedIds.isEmpty()) rawComments else rawComments.filter { it.authorId !in blockedIds }
+    }
     var commentText by remember { mutableStateOf("") }
     var commentToDelete by remember { mutableStateOf<com.example.model.IdeaComment?>(null) }
+    var commentToReport by remember { mutableStateOf<com.example.model.IdeaComment?>(null) }
+    var isReportingComment by remember { mutableStateOf(false) }
+    var userToBlockFromComment by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var isBlockingCommentAuthor by remember { mutableStateOf(false) }
+    var showTermsGateForComment by remember { mutableStateOf(false) }
+    var isAcceptingTermsForComment by remember { mutableStateOf(false) }
     val sheetState = rememberModalBottomSheetState()
     val context = LocalContext.current
     val ext = MaterialTheme.blackseaColors
@@ -1055,7 +1209,7 @@ fun IdeaCommentsBottomSheet(
                     items = comments,
                     key = { index, comment -> "${comment.id.ifBlank { "comment" }}_$index" }
                 ) { _, comment ->
-                    val canDelete = isAdmin || comment.authorId == currentUserProfile?.userId
+                    val canDelete = isAdmin || comment.authorId == currentUid
 
                     Card(
                         modifier = Modifier.fillMaxWidth(),
@@ -1071,7 +1225,8 @@ fun IdeaCommentsBottomSheet(
                             ) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.weight(1f)
                                 ) {
                                     Text(
                                         text = comment.authorName,
@@ -1084,12 +1239,55 @@ fun IdeaCommentsBottomSheet(
                                     }
                                 }
 
-                                if (canDelete) {
-                                    IconButton(
-                                        onClick = { commentToDelete = comment },
-                                        modifier = Modifier.size(28.dp)
-                                    ) {
-                                        Icon(imageVector = Icons.Default.Delete, contentDescription = "Yorumu Sil", tint = ext.dangerText, modifier = Modifier.size(16.dp))
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    if (comment.authorId.isNotBlank() && comment.authorId != currentUid) {
+                                        var showCommentMenu by remember(comment.id) { mutableStateOf(false) }
+                                        Box {
+                                            IconButton(
+                                                onClick = { showCommentMenu = true },
+                                                modifier = Modifier
+                                                    .minimumInteractiveComponentSize()
+                                                    .size(36.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.MoreVert,
+                                                    contentDescription = "Yorum Seçenekleri",
+                                                    tint = ext.textMuted,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                            }
+                                            DropdownMenu(
+                                                expanded = showCommentMenu,
+                                                onDismissRequest = { showCommentMenu = false }
+                                            ) {
+                                                DropdownMenuItem(
+                                                    text = { Text("Yorumu Bildir") },
+                                                    leadingIcon = { Icon(Icons.Default.Flag, contentDescription = null, tint = ext.dangerText) },
+                                                    onClick = {
+                                                        showCommentMenu = false
+                                                        commentToReport = comment
+                                                    }
+                                                )
+                                                DropdownMenuItem(
+                                                    text = { Text("Kullanıcıyı Engelle", color = ext.dangerText) },
+                                                    leadingIcon = { Icon(Icons.Default.Block, contentDescription = null, tint = ext.dangerText) },
+                                                    onClick = {
+                                                        showCommentMenu = false
+                                                        userToBlockFromComment = comment.authorId to comment.authorName.ifBlank { "Kullanıcı" }
+                                                    }
+                                                )
+                                            }
+                                        }
+                                    }
+                                    if (canDelete) {
+                                        IconButton(
+                                            onClick = { commentToDelete = comment },
+                                            modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .size(36.dp)
+                                        ) {
+                                            Icon(imageVector = Icons.Default.Delete, contentDescription = "Yorumu Sil", tint = ext.dangerText, modifier = Modifier.size(16.dp))
+                                        }
                                     }
                                 }
                             }
@@ -1107,6 +1305,33 @@ fun IdeaCommentsBottomSheet(
 
             Spacer(modifier = Modifier.height(12.dp))
 
+            fun submitCommentNow() {
+                if (commentText.isNotBlank()) {
+                    val textToSend = commentText.trim()
+                    val realName = currentUserProfile?.getFullName() ?: "Takım Üyesi"
+                    val roles = currentUserProfile?.roles ?: emptyList()
+                    commentText = ""
+                    scope.launch {
+                        try {
+                            repository.addIdeaComment(
+                                ideaId = idea.id,
+                                text = textToSend,
+                                authorName = realName,
+                                authorRoles = roles,
+                                teamId = activeTeamId,
+                                teamName = activeTeamName
+                            )
+                        } catch (ce: CancellationException) {
+                            throw ce
+                        } catch (e: Exception) {
+                            logDebugError("IdeasScreen", "Send comment failed", e)
+                            if (commentText.isBlank()) commentText = textToSend
+                            Toast.makeText(context, sanitizeUserErrorMessage(e, "Yorum gönderilemedi."), Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1123,38 +1348,94 @@ fun IdeaCommentsBottomSheet(
                 IconButton(
                     onClick = {
                         if (commentText.isNotBlank()) {
-                            val textToSend = commentText.trim()
-                            val realName = currentUserProfile?.getFullName() ?: "Takım Üyesi"
-                            val roles = currentUserProfile?.roles ?: emptyList()
-                            commentText = ""
-                            scope.launch {
-                                try {
-                                    repository.addIdeaComment(
-                                        ideaId = idea.id,
-                                        text = textToSend,
-                                        authorName = realName,
-                                        authorRoles = roles,
-                                        teamId = activeTeamId,
-                                        teamName = activeTeamName
-                                    )
-                                } catch (ce: CancellationException) {
-                                    throw ce
-                                } catch (e: Exception) {
-                                    logDebugError("IdeasScreen", "Send comment failed", e)
-                                    if (commentText.isBlank()) commentText = textToSend
-                                    Toast.makeText(context, sanitizeUserErrorMessage(e, "Yorum gönderilemedi."), Toast.LENGTH_SHORT).show()
-                                }
+                            if (currentUserProfile?.hasAcceptedCurrentUgcTerms() == true) {
+                                submitCommentNow()
+                            } else {
+                                showTermsGateForComment = true
                             }
                         }
                     },
                     modifier = Modifier
-                        .size(44.dp)
+                        .size(48.dp)
                         .background(ElectricBlue, CircleShape)
                 ) {
                     Icon(imageVector = Icons.AutoMirrored.Filled.Send, contentDescription = "Gönder", tint = Color.White)
                 }
             }
         }
+    }
+
+    if (showTermsGateForComment && currentUid.isNotBlank()) {
+        UgcTermsAcceptanceDialog(
+            isSubmitting = isAcceptingTermsForComment,
+            onAccept = {
+                isAcceptingTermsForComment = true
+                scope.launch {
+                    val res = repository.acceptUgcTerms(currentUid)
+                    isAcceptingTermsForComment = false
+                    if (res.isSuccess) {
+                        showTermsGateForComment = false
+                    } else {
+                        Toast.makeText(context, sanitizeUserErrorMessage(res.exceptionOrNull()), Toast.LENGTH_SHORT).show()
+                    }
+                }
+            },
+            onDismiss = { if (!isAcceptingTermsForComment) showTermsGateForComment = false }
+        )
+    }
+
+    commentToReport?.let { target ->
+        UgcReportDialog(
+            targetType = UgcReportTargetType.COMMENT,
+            targetAuthorName = target.authorName,
+            targetPreview = target.text,
+            isSubmitting = isReportingComment,
+            onSubmit = { reason, details ->
+                isReportingComment = true
+                scope.launch {
+                    val res = repository.submitUgcReport(
+                        teamId = activeTeamId,
+                        targetType = UgcReportTargetType.COMMENT,
+                        targetId = target.id,
+                        reportedUserId = target.authorId,
+                        reportedUserName = target.authorName,
+                        reason = reason,
+                        details = details,
+                        targetPreview = target.text
+                    )
+                    isReportingComment = false
+                    if (res.isSuccess) {
+                        commentToReport = null
+                        Toast.makeText(context, "Yorum gizlilik içinde bildirildi.", Toast.LENGTH_SHORT).show()
+                    } else {
+                        Toast.makeText(context, sanitizeUserErrorMessage(res.exceptionOrNull()), Toast.LENGTH_SHORT).show()
+                    }
+                }
+            },
+            onDismiss = { if (!isReportingComment) commentToReport = null }
+        )
+    }
+
+    userToBlockFromComment?.let { (targetUid, targetName) ->
+        BlockUserConfirmDialog(
+            targetUserName = targetName,
+            isSubmitting = isBlockingCommentAuthor,
+            onConfirm = {
+                if (currentUid.isBlank()) return@BlockUserConfirmDialog
+                isBlockingCommentAuthor = true
+                scope.launch {
+                    val res = repository.blockUser(currentUid, targetUid)
+                    isBlockingCommentAuthor = false
+                    if (res.isSuccess) {
+                        userToBlockFromComment = null
+                        Toast.makeText(context, "$targetName engellendi.", Toast.LENGTH_SHORT).show()
+                    } else {
+                        Toast.makeText(context, sanitizeUserErrorMessage(res.exceptionOrNull()), Toast.LENGTH_SHORT).show()
+                    }
+                }
+            },
+            onDismiss = { if (!isBlockingCommentAuthor) userToBlockFromComment = null }
+        )
     }
 
     if (commentToDelete != null) {

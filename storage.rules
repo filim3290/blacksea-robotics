@@ -92,12 +92,13 @@ service firebase.storage {
     }
 
     function isLegacyBsrFallbackUser() {
-      return isFounderEmail() ||
+      return !membershipDocExists('blacksea_robotics') && (
         isBsrAuthorizedTeacherEmail() ||
         (userDocExists() &&
           userDataIsActive(userDoc()) &&
-          userDoc().get('activeTeamId', '') == 'blacksea_robotics' &&
-          !membershipDocExists('blacksea_robotics'));
+          userDoc().get('isPlatformAdmin', false) == false &&
+          userDoc().get('activeTeamId', '') == 'blacksea_robotics')
+      );
     }
 
     function isActiveTeamMember(teamId) {
@@ -110,7 +111,9 @@ service firebase.storage {
     function isTeamManager(teamId) {
       return isAuthenticated() && isValidId(teamId) && (
         (membershipDocExists(teamId) && membershipIsManager(membershipDoc(teamId))) ||
-        (teamId == 'blacksea_robotics' && (isFounderEmail() || isBsrAuthorizedTeacherEmail()))
+        (teamId == 'blacksea_robotics' &&
+          !membershipDocExists('blacksea_robotics') &&
+          (isFounderEmail() || isBsrAuthorizedTeacherEmail()))
       );
     }
 

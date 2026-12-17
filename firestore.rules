@@ -88,11 +88,33 @@ service cloud.firestore {
       );
     }
 
+    function isLegacyBsrMember() {
+      return !hasMembership('blacksea_robotics', request.auth.uid) && (
+        isBsrAuthorizedTeacherEmail() ||
+        (hasUserDoc() &&
+          userDataIsActive(getUserData()) &&
+          getUserData().get('isPlatformAdmin', false) == false &&
+          (!('activeTeamId' in getUserData()) || getUserData().get('activeTeamId', '') == 'blacksea_robotics'))
+      );
+    }
+
+    function isLegacyBsrManager() {
+      return !hasMembership('blacksea_robotics', request.auth.uid) && (
+        isFounderEmail() ||
+        isBsrAuthorizedTeacherEmail() ||
+        (hasUserDoc() &&
+          userDataIsActive(getUserData()) &&
+          userDataIsManager(getUserData()) &&
+          getUserData().get('isPlatformAdmin', false) == false &&
+          (!('activeTeamId' in getUserData()) || getUserData().get('activeTeamId', '') == 'blacksea_robotics'))
+      );
+    }
+
     function isActiveTeamMember(teamId) {
       return isAuthenticated() && isValidId(teamId) && (
         (hasMembership(teamId, request.auth.uid) &&
           membershipIsActive(getMembership(teamId, request.auth.uid))) ||
-        (teamId == 'blacksea_robotics' && isActiveUser())
+        (teamId == 'blacksea_robotics' && isLegacyBsrMember())
       );
     }
 
@@ -100,7 +122,7 @@ service cloud.firestore {
       return isAuthenticated() && isValidId(teamId) && (
         (hasMembership(teamId, request.auth.uid) &&
           membershipIsManager(getMembership(teamId, request.auth.uid))) ||
-        (teamId == 'blacksea_robotics' && isManager())
+        (teamId == 'blacksea_robotics' && isLegacyBsrManager())
       );
     }
 
@@ -253,7 +275,21 @@ service cloud.firestore {
          (!('isSuperAdmin' in request.resource.data) ||
           request.resource.data.isSuperAdmin == resource.data.get('isSuperAdmin', false) ||
           request.resource.data.isSuperAdmin == false) &&
-         (!('isPlatformAdmin' in request.resource.data) || request.resource.data.isPlatformAdmin == resource.data.get('isPlatformAdmin', false)))
+         (!('isPlatformAdmin' in request.resource.data) || request.resource.data.isPlatformAdmin == resource.data.get('isPlatformAdmin', false)) &&
+         (!('blockedUserIds' in request.resource.data) ||
+          (request.resource.data.blockedUserIds is list && request.resource.data.blockedUserIds.size() <= 500)) &&
+         (!('termsVersion' in request.resource.data) ||
+          (request.resource.data.termsVersion is string && request.resource.data.termsVersion.size() <= 40)) &&
+         (!('termsAcceptedAt' in request.resource.data) ||
+          (request.resource.data.termsAcceptedAt is timestamp && request.resource.data.termsAcceptedAt <= request.time)) &&
+         (!('activeTeamId' in request.resource.data) ||
+          request.resource.data.activeTeamId == resource.data.get('activeTeamId', '') ||
+          request.resource.data.activeTeamId == '' ||
+          (isValidId(request.resource.data.activeTeamId) &&
+           hasMembership(request.resource.data.activeTeamId, userId) &&
+           membershipIsActive(getMembership(request.resource.data.activeTeamId, userId)))) &&
+         (!('privacyAcceptedAt' in request.resource.data) ||
+          (request.resource.data.privacyAcceptedAt is timestamp && request.resource.data.privacyAcceptedAt <= request.time)))
       );
 
       allow delete: if isOwner(userId) || (
@@ -597,7 +633,7 @@ service cloud.firestore {
              request.resource.data.isTeamAdmin == true &&
              request.resource.data.role == 'Yetkili Öğretmen' &&
              !('Yönetici' in request.resource.data.roles)) ||
-            (isActiveUser() &&
+            (isLegacyBsrMember() &&
              request.resource.data.status == 'active' &&
              request.resource.data.role != 'Yönetici' &&
              !('Yönetici' in request.resource.data.roles) &&
@@ -841,6 +877,100 @@ service cloud.firestore {
         isPlatformAdmin() ||
         isTeamManager(resource.data.teamId)
       );
+    }
+
+    // --- CONFIDENTIAL USER-GENERATED CONTENT (UGC) REPORTS ---
+    match /ugc_reports/{reportId} {
+      allow get: if isAuthenticated() && isValidId(reportId) && (
+        resource.data.reporterId == request.auth.uid ||
+        isTeamManager(resource.data.teamId) ||
+        isPlatformAdmin()
+      );
+      allow list: if isAuthenticated() && (
+        resource.data.reporterId == request.auth.uid ||
+        isTeamManager(resource.data.teamId) ||
+        isPlatformAdmin()
+      );
+      allow create: if isAuthenticated() &&
+        isValidId(reportId) &&
+        request.resource.data.keys().hasAll([
+          'teamId', 'targetType', 'targetId', 'reportedUserId',
+          'reporterId', 'reason', 'details', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        request.resource.data.reporterId == request.auth.uid &&
+        request.resource.data.reportedUserId is string &&
+        request.resource.data.reportedUserId.size() > 0 &&
+        request.resource.data.reportedUserId.size() <= 128 &&
+        request.resource.data.reportedUserId != request.auth.uid &&
+        request.resource.data.teamId is string &&
+        isValidId(request.resource.data.teamId) &&
+        (isActiveTeamMember(request.resource.data.teamId) || isPlatformAdmin()) &&
+        request.resource.data.targetType in ['message', 'idea', 'comment', 'file'] &&
+        request.resource.data.targetId is string &&
+        request.resource.data.targetId.size() > 0 &&
+        request.resource.data.targetId.size() <= 128 &&
+        request.resource.data.reason is string &&
+        request.resource.data.reason.size() > 0 &&
+        request.resource.data.reason.size() <= 120 &&
+        request.resource.data.details is string &&
+        request.resource.data.details.size() <= 1000 &&
+        request.resource.data.status == 'open' &&
+        (!('targetPreview' in request.resource.data) || (request.resource.data.targetPreview is string && request.resource.data.targetPreview.size() <= 300)) &&
+        (!('roomId' in request.resource.data) || (request.resource.data.roomId is string && request.resource.data.roomId.size() <= 128)) &&
+        request.resource.data.createdAt is timestamp &&
+        request.resource.data.createdAt <= request.time &&
+        request.resource.data.updatedAt is timestamp &&
+        request.resource.data.updatedAt <= request.time;
+      allow update: if isAuthenticated() &&
+        isValidId(reportId) &&
+        (isTeamManager(resource.data.teamId) || isPlatformAdmin()) &&
+        request.resource.data.reporterId == resource.data.reporterId &&
+        request.resource.data.reportedUserId == resource.data.reportedUserId &&
+        request.resource.data.teamId == resource.data.teamId &&
+        request.resource.data.createdAt == resource.data.createdAt &&
+        request.resource.data.status in ['open', 'reviewing', 'resolved', 'dismissed'] &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'status', 'resolutionNote', 'resolvedByName', 'resolvedById', 'updatedAt'
+        ]) &&
+        (!('resolutionNote' in request.resource.data) || (request.resource.data.resolutionNote is string && request.resource.data.resolutionNote.size() <= 1000)) &&
+        (!('resolvedByName' in request.resource.data) || (request.resource.data.resolvedByName is string && request.resource.data.resolvedByName.size() <= 120)) &&
+        (!('resolvedById' in request.resource.data) || (request.resource.data.resolvedById is string && request.resource.data.resolvedById.size() <= 128)) &&
+        request.resource.data.updatedAt is timestamp &&
+        request.resource.data.updatedAt <= request.time;
+      allow delete: if isPlatformAdmin();
+    }
+
+    // --- AI OUTPUT SAFETY REPORTS ---
+    match /ai_reports/{reportId} {
+      allow get: if isAuthenticated() && isValidId(reportId) && (
+        resource.data.reporterId == request.auth.uid || isPlatformAdmin()
+      );
+      allow list: if isAuthenticated() && (
+        resource.data.reporterId == request.auth.uid || isPlatformAdmin()
+      );
+      allow create: if isAuthenticated() &&
+        isValidId(reportId) &&
+        request.resource.data.keys().hasAll([
+          'teamId', 'reporterId', 'reason', 'promptPreview', 'responsePreview', 'status', 'createdAt'
+        ]) &&
+        request.resource.data.reporterId == request.auth.uid &&
+        request.resource.data.teamId is string &&
+        isValidId(request.resource.data.teamId) &&
+        (isActiveTeamMember(request.resource.data.teamId) || isPlatformAdmin()) &&
+        request.resource.data.reason is string &&
+        request.resource.data.reason.size() > 0 &&
+        request.resource.data.reason.size() <= 120 &&
+        request.resource.data.promptPreview is string &&
+        request.resource.data.promptPreview.size() <= 500 &&
+        request.resource.data.responsePreview is string &&
+        request.resource.data.responsePreview.size() <= 1000 &&
+        request.resource.data.status == 'open' &&
+        request.resource.data.createdAt is timestamp &&
+        request.resource.data.createdAt <= request.time;
+      allow update: if isPlatformAdmin() &&
+        isValidId(reportId) &&
+        request.resource.data.status in ['open', 'reviewed', 'resolved'];
+      allow delete: if isPlatformAdmin();
     }
   }
 }

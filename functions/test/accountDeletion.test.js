@@ -1,0 +1,61 @@
+const { test } = require("node:test");
+const assert = require("node:assert/strict");
+
+const {
+  extractBearerToken,
+  collectAffectedTeamIdsForDeletedUser,
+  selectOwnedStorageObjectNames,
+  buildConfidentialUgcReportAlertPayload
+} = require("../lib/accountDeletion");
+
+test("extractBearerToken parses valid Authorization header safely", () => {
+  assert.equal(extractBearerToken("Bearer abc.def.ghi"), "abc.def.ghi");
+  assert.equal(extractBearerToken("bearer   tok123  "), "tok123");
+  assert.equal(extractBearerToken("Basic xyz"), null);
+  assert.equal(extractBearerToken("Bearer "), null);
+  assert.equal(extractBearerToken(undefined), null);
+});
+
+test("collectAffectedTeamIdsForDeletedUser returns unique active team IDs sorted", () => {
+  const result = collectAffectedTeamIdsForDeletedUser(
+    [
+      { teamId: "team_b", userId: "u1", status: "active" },
+      { teamId: "team_a", userId: "u1", status: "approved" },
+      { teamId: "team_pending", userId: "u1", status: "pending" },
+      { teamId: "team_other", userId: "u2", status: "active" },
+      { teamId: "team_a", userId: "u1", status: "active" }
+    ],
+    "u1"
+  );
+  assert.deepEqual(result, ["team_a", "team_b"]);
+});
+
+test("selectOwnedStorageObjectNames filters by ownerId and ignores local: prefixes", () => {
+  const names = selectOwnedStorageObjectNames(
+    [
+      { name: "teams/t1/files/f1.pdf", ownerId: "u1" },
+      { name: "teams/t1/files/f2.pdf", ownerId: "u2" },
+      { name: "users/u1/avatar.jpg", ownerId: "u1" }
+    ],
+    "u1",
+    ["local:file:///cache/tmp.jpg", "users/u1/legacy.jpg"]
+  );
+  assert.deepEqual(names, [
+    "teams/t1/files/f1.pdf",
+    "users/u1/avatar.jpg",
+    "users/u1/legacy.jpg"
+  ]);
+});
+
+test("buildConfidentialUgcReportAlertPayload omits reporter identity and targets team managers", () => {
+  const payload = buildConfidentialUgcReportAlertPayload({
+    reportId: "rep_42",
+    teamId: "team_alpha",
+    targetType: "message",
+    reason: "Hakaret veya taciz"
+  });
+  assert.equal(payload.recipientUserId, "managers");
+  assert.equal(payload.type, "ugc_report");
+  assert.equal(payload.teamId, "team_alpha");
+  assert.ok(!payload.message.includes("reporter"));
+});

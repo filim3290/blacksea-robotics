@@ -84,14 +84,18 @@ import com.example.model.BLACKSEA_AUTHORIZED_TEACHER_EMAIL
 import com.example.model.PLATFORM_FOUNDER_EMAIL
 import com.example.model.PLATFORM_MAIN_TEAM_ID
 import com.example.model.PredefinedRoles
+import com.example.model.SupportTicketStatus
 import com.example.model.TeamAnnouncement
 import com.example.model.TeamAppealStatus
 import com.example.model.TeamInfo
 import com.example.model.TeamMembership
 import com.example.model.TeamType
+import com.example.model.UgcReportStatus
 import com.example.model.UserProfile
 import com.example.model.UserRole
 import com.example.model.UserStatus
+import com.example.model.computeTeamActiveMemberCounts
+import com.example.ui.components.AdminSupportTab
 import com.example.ui.components.RoleBadge
 import com.example.ui.components.TeamBadge
 import com.example.ui.theme.ElectricBlue
@@ -99,6 +103,7 @@ import com.example.ui.theme.PhoenixAmber
 import com.example.ui.theme.blackseaColors
 import com.example.util.sanitizeUserErrorMessage
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 
 enum class AdminSection(val key: String, val label: String) {
@@ -106,7 +111,13 @@ enum class AdminSection(val key: String, val label: String) {
     APPROVALS("approvals", "Onaylar"),
     BROADCAST("broadcast", "Bildirim Gönder"),
     ANNOUNCEMENTS("announcements", "Duyurular"),
-    TEAM_INFO("team_info", "Takım Bilgileri")
+    TEAM_INFO("team_info", "Takım Bilgileri"),
+    MODERATION("moderation", "Moderasyon"),
+    PLATFORM_APPLICATIONS("applications", "Başvurular"),
+    PLATFORM_TEAMS("teams", "Takımlar"),
+    PLATFORM_USERS("users", "Kullanıcılar"),
+    PLATFORM_SUPPORT("support", "Destek"),
+    PLATFORM_AI_REPORTS("ai_reports", "AI Raporları")
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -114,10 +125,12 @@ enum class AdminSection(val key: String, val label: String) {
 fun AdminScreen(
     repository: BlackseaRepository,
     currentUserProfile: UserProfile?,
-    activeTeam: TeamInfo = TeamInfo.mainBlackseaTeam(),
+    activeTeam: TeamInfo? = TeamInfo.mainBlackseaTeam(),
+    isTeamAdmin: Boolean = false,
     isPlatformAdmin: Boolean = false,
     @Suppress("UNUSED_PARAMETER")
     updateManager: com.example.update.AppUpdateManager? = null,
+    latestRelease: com.example.update.AppReleaseInfo? = null,
     initialSectionKey: String = "members",
     @Suppress("UNUSED_PARAMETER")
     onShowUpdateDialog: (com.example.update.AppReleaseInfo) -> Unit = {},
@@ -128,15 +141,80 @@ fun AdminScreen(
     val scope = rememberCoroutineScope()
     val ext = MaterialTheme.blackseaColors
 
-    val activeTeamId = activeTeam.id.ifBlank { PLATFORM_MAIN_TEAM_ID }
+    val activeTeamId = activeTeam?.id?.ifBlank { PLATFORM_MAIN_TEAM_ID }.orEmpty()
+    val teamDisplayName = activeTeam?.name?.ifBlank { "BlackSea Robotics" } ?: "BlackSea Robotics"
+    val canManageTeam = activeTeam != null && isTeamAdmin
 
-    val teamMembershipsState by remember(activeTeamId) {
-        repository.observeTeamMemberships(activeTeamId)
+    val teamMembershipsState by remember(canManageTeam, activeTeamId) {
+        if (canManageTeam && activeTeamId.isNotBlank()) repository.observeTeamMemberships(activeTeamId)
+        else flowOf<List<TeamMembership>?>(null)
     }.collectAsState(initial = null)
     val teamMemberships = teamMembershipsState.orEmpty()
-    val announcements by remember(activeTeamId) {
-        repository.observeAnnouncements(activeTeamId)
+    val announcements by remember(canManageTeam, activeTeamId) {
+        if (canManageTeam && activeTeamId.isNotBlank()) repository.observeAnnouncements(activeTeamId)
+        else flowOf(emptyList())
     }.collectAsState(initial = emptyList())
+
+    val pendingTeamApplicationsForAdmin by remember(isPlatformAdmin) {
+        if (isPlatformAdmin) repository.observePendingTeamApplications()
+        else flowOf(emptyList())
+    }.collectAsState(initial = emptyList())
+    val allPlatformTeamsForAdmin by remember(isPlatformAdmin) {
+        if (isPlatformAdmin) repository.observeAllTeamsForPlatformAdmin()
+        else flowOf(emptyList())
+    }.collectAsState(initial = emptyList())
+    val allPlatformUsersForAdmin by remember(isPlatformAdmin) {
+        if (isPlatformAdmin) repository.observeAllUsers()
+        else flowOf(emptyList())
+    }.collectAsState(initial = emptyList())
+    val allTeamMembershipsForAdmin by remember(isPlatformAdmin) {
+        if (isPlatformAdmin) repository.observeAllTeamMembershipsForAdmin()
+        else flowOf(emptyList())
+    }.collectAsState(initial = emptyList())
+    val allSupportTicketsForAdmin by remember(isPlatformAdmin) {
+        if (isPlatformAdmin) repository.observeAllSupportTickets(PLATFORM_MAIN_TEAM_ID)
+        else flowOf(emptyList())
+    }.collectAsState(initial = emptyList())
+    val aiReports by remember(isPlatformAdmin) {
+        if (isPlatformAdmin) repository.observeAiReports()
+        else flowOf(emptyList())
+    }.collectAsState(initial = emptyList())
+    val ugcReports by remember(canManageTeam, activeTeamId, isPlatformAdmin) {
+        when {
+            isPlatformAdmin -> repository.observeAllUgcReports()
+            canManageTeam && activeTeamId.isNotBlank() -> repository.observeUgcReportsForTeam(activeTeamId)
+            else -> flowOf(emptyList())
+        }
+    }.collectAsState(initial = emptyList())
+
+    LaunchedEffect(isPlatformAdmin, allTeamMembershipsForAdmin, allPlatformTeamsForAdmin) {
+        if (isPlatformAdmin &&
+            allPlatformTeamsForAdmin.any { it.isMainTeam || it.id == PLATFORM_MAIN_TEAM_ID } &&
+            allTeamMembershipsForAdmin.isNotEmpty()
+        ) {
+            repository.cleanupOrphanedTeamMembershipsForAdmin(
+                memberships = allTeamMembershipsForAdmin,
+                allTeams = allPlatformTeamsForAdmin
+            )
+        }
+    }
+
+    val liveMemberCountsForAdmin = remember(isPlatformAdmin, allTeamMembershipsForAdmin, allPlatformUsersForAdmin) {
+        if (isPlatformAdmin) {
+            computeTeamActiveMemberCounts(
+                memberships = allTeamMembershipsForAdmin,
+                users = allPlatformUsersForAdmin
+            )
+        } else {
+            null
+        }
+    }
+    val openSupportCountForAdmin = remember(allSupportTicketsForAdmin) {
+        allSupportTicketsForAdmin.count { SupportTicketStatus.normalize(it.status) != SupportTicketStatus.RESOLVED }
+    }
+    val openUgcReportsCount = remember(ugcReports) {
+        ugcReports.count { it.status.equals(UgcReportStatus.OPEN, ignoreCase = true) }
+    }
 
     val pendingMembers = remember(teamMemberships) { teamMemberships.filter { it.isPending() } }
     val approvedMembers = remember(teamMemberships) { teamMemberships.filter { it.isActive() } }
@@ -144,10 +222,11 @@ fun AdminScreen(
     val activeManagerCount = remember(approvedMembers) { approvedMembers.count { it.isManagerInTeam() } }
     val currentUid = currentUserProfile?.userId?.ifBlank { currentUserProfile.id }.orEmpty()
 
-    LaunchedEffect(activeTeamId, teamMembershipsState) {
+    LaunchedEffect(activeTeamId, teamMembershipsState, activeTeam?.memberCount) {
         val loaded = teamMembershipsState ?: return@LaunchedEffect
+        val targetTeam = activeTeam ?: return@LaunchedEffect
         val liveActiveCount = loaded.count { it.isActive() }.toLong()
-        if (activeTeam.memberCount != liveActiveCount) {
+        if (targetTeam.memberCount != liveActiveCount) {
             repository.syncTeamMemberCountIfDrifted(activeTeamId, liveActiveCount)
         }
     }
@@ -162,17 +241,47 @@ fun AdminScreen(
         return (currentUid.isNotBlank() && targetId == currentUid) || isBsrProtectedAccount
     }
 
-    val sections = remember {
-        listOf(
-            AdminSection.MEMBERS,
-            AdminSection.APPROVALS,
-            AdminSection.BROADCAST,
-            AdminSection.ANNOUNCEMENTS,
-            AdminSection.TEAM_INFO
-        )
+    val sections = remember(canManageTeam, isPlatformAdmin) {
+        buildList {
+            if (canManageTeam) {
+                add(AdminSection.MEMBERS)
+                add(AdminSection.APPROVALS)
+                add(AdminSection.BROADCAST)
+                add(AdminSection.ANNOUNCEMENTS)
+                add(AdminSection.TEAM_INFO)
+                add(AdminSection.MODERATION)
+            }
+            if (isPlatformAdmin) {
+                add(AdminSection.PLATFORM_APPLICATIONS)
+                add(AdminSection.PLATFORM_TEAMS)
+                add(AdminSection.PLATFORM_USERS)
+                add(AdminSection.PLATFORM_SUPPORT)
+                if (!canManageTeam) {
+                    add(AdminSection.MODERATION)
+                }
+                add(AdminSection.PLATFORM_AI_REPORTS)
+            }
+        }
     }
 
-    val initialSectionIndex = remember(sections) {
+    if (sections.isEmpty()) {
+        Box(
+            modifier = modifier
+                .fillMaxSize()
+                .padding(24.dp)
+                .testTag("admin_screen"),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = "Bu alanı görüntülemek için aktif bir takımda yetkili olmalısınız.",
+                fontSize = 14.sp,
+                color = ext.textSecondary
+            )
+        }
+        return
+    }
+
+    val initialSectionIndex = remember(sections, initialSectionKey) {
         sections.indexOfFirst { it.key == initialSectionKey }.takeIf { it >= 0 } ?: 0
     }
     val pagerState = rememberPagerState(
@@ -223,7 +332,11 @@ fun AdminScreen(
                         modifier = Modifier.size(24.dp)
                     )
                     Text(
-                        text = "${activeTeam.name} • ${if (isPlatformAdmin) "Yönetici Paneli" else "Yetkili Öğretmen Paneli"}",
+                        text = if (canManageTeam) {
+                            "$teamDisplayName • ${if (isPlatformAdmin) "Yönetici Paneli" else "Yetkili Öğretmen Paneli"}"
+                        } else {
+                            "BlackSea Robotics • Geliştirici Yönetimi"
+                        },
                         fontSize = 17.sp,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSurface,
@@ -233,7 +346,11 @@ fun AdminScreen(
                 }
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    text = "${activeTeam.name} üyelerini, alt ekiplerini, takım bilgilerini ve duyurularını yönetin.",
+                    text = if (canManageTeam) {
+                        "$teamDisplayName üyelerini, moderasyonu ve duyuruları yönetin."
+                    } else {
+                        "Tüm platform takımlarını, kullanıcıları, destek taleplerini ve güvenlik raporlarını yönetin."
+                    },
                     fontSize = 12.sp,
                     color = ext.textSecondary
                 )
@@ -259,6 +376,12 @@ fun AdminScreen(
                         val badge = when (section) {
                             AdminSection.MEMBERS -> " (${approvedMembers.size})"
                             AdminSection.APPROVALS -> if (pendingMembers.isNotEmpty()) " (${pendingMembers.size})" else ""
+                            AdminSection.MODERATION -> if (openUgcReportsCount > 0) " ($openUgcReportsCount)" else ""
+                            AdminSection.PLATFORM_APPLICATIONS -> if (pendingTeamApplicationsForAdmin.isNotEmpty()) " (${pendingTeamApplicationsForAdmin.size})" else ""
+                            AdminSection.PLATFORM_TEAMS -> " (${allPlatformTeamsForAdmin.size})"
+                            AdminSection.PLATFORM_USERS -> " (${allPlatformUsersForAdmin.size})"
+                            AdminSection.PLATFORM_SUPPORT -> if (openSupportCountForAdmin > 0) " ($openSupportCountForAdmin)" else ""
+                            AdminSection.PLATFORM_AI_REPORTS -> if (aiReports.isNotEmpty()) " (${aiReports.size})" else ""
                             else -> ""
                         }
                         Text(
@@ -278,7 +401,8 @@ fun AdminScreen(
                 .weight(1f)
                 .fillMaxWidth()
         ) { pageIndex ->
-            when (sections[pageIndex]) {
+            val currentSection = sections.getOrNull(pageIndex) ?: return@HorizontalPager
+            when (currentSection) {
                 AdminSection.MEMBERS -> {
                 LazyColumn(
                     modifier = Modifier
@@ -585,7 +709,7 @@ fun AdminScreen(
                                             }
                                         }
 
-                                        if (isRevoked && member.hasPendingAppeal()) {
+                                        if (isRevoked && member.hasPendingAppeal() && activeTeam != null) {
                                             OutlinedButton(
                                                 onClick = {
                                                     scope.launch {
@@ -603,26 +727,27 @@ fun AdminScreen(
                                             }
                                         }
 
-                                        Button(
-                                            onClick = {
-                                                scope.launch {
-                                                    val res = repository.updateMembershipRolesAndStatus(
-                                                        team = activeTeam,
-                                                        targetUserId = member.userId,
-                                                        subTeam = member.subTeam,
-                                                        roles = member.roles.ifEmpty { listOf(PredefinedRoles.getDefaultTeamRole(member.subTeam)) },
-                                                        status = UserStatus.ACTIVE.value
-                                                    )
-                                                    if (res.isSuccess) {
-                                                        Toast.makeText(context, "$displayName erişimi geri verildi.", Toast.LENGTH_SHORT).show()
-                                                    } else {
-                                                        Toast.makeText(context, sanitizeUserErrorMessage(res.exceptionOrNull()), Toast.LENGTH_SHORT).show()
+                                        if (activeTeam != null) {
+                                            Button(
+                                                onClick = {
+                                                    scope.launch {
+                                                        val res = repository.updateMembershipRolesAndStatus(
+                                                            team = activeTeam,
+                                                            targetUserId = member.userId,
+                                                            subTeam = member.subTeam,
+                                                            roles = member.roles.ifEmpty { listOf(PredefinedRoles.getDefaultTeamRole(member.subTeam)) },
+                                                            status = UserStatus.ACTIVE.value
+                                                        )
+                                                        if (res.isSuccess) {
+                                                            Toast.makeText(context, "$displayName erişimi geri verildi.", Toast.LENGTH_SHORT).show()
+                                                        } else {
+                                                            Toast.makeText(context, sanitizeUserErrorMessage(res.exceptionOrNull()), Toast.LENGTH_SHORT).show()
+                                                        }
                                                     }
-                                                }
-                                            },
-                                            shape = RoundedCornerShape(8.dp),
-                                            colors = ButtonDefaults.buttonColors(containerColor = ext.emeraldSolid, contentColor = Color.White)
-                                        ) {
+                                                },
+                                                shape = RoundedCornerShape(8.dp),
+                                                colors = ButtonDefaults.buttonColors(containerColor = ext.emeraldSolid, contentColor = Color.White)
+                                            ) {
                                             Icon(imageVector = Icons.Default.Restore, contentDescription = null, modifier = Modifier.size(16.dp))
                                             Spacer(modifier = Modifier.width(4.dp))
                                             Text("Erişimi Geri Ver", fontSize = 12.sp)
@@ -633,6 +758,7 @@ fun AdminScreen(
                         }
                     }
                 }
+            }
             }
 
             AdminSection.APPROVALS -> {
@@ -650,7 +776,7 @@ fun AdminScreen(
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
-                                    text = "${activeTeam.name} için onay bekleyen katılma başvurusu bulunmuyor.",
+                                    text = "$teamDisplayName için onay bekleyen katılma başvurusu bulunmuyor.",
                                     color = ext.textMuted,
                                     fontSize = 14.sp
                                 )
@@ -747,9 +873,10 @@ fun AdminScreen(
 
                                     OutlinedButton(
                                         onClick = {
+                                            val targetTeam = activeTeam ?: return@OutlinedButton
                                             scope.launch {
                                                 val res = repository.updateMembershipRolesAndStatus(
-                                                    team = activeTeam,
+                                                    team = targetTeam,
                                                     targetUserId = member.userId,
                                                     subTeam = member.subTeam,
                                                     roles = member.roles,
@@ -773,9 +900,10 @@ fun AdminScreen(
 
                                     Button(
                                         onClick = {
+                                            val targetTeam = activeTeam ?: return@Button
                                             scope.launch {
                                                 val res = repository.updateMembershipRolesAndStatus(
-                                                    team = activeTeam,
+                                                    team = targetTeam,
                                                     targetUserId = member.userId,
                                                     subTeam = member.subTeam,
                                                     roles = member.roles.ifEmpty { listOf(PredefinedRoles.getDefaultTeamRole(member.subTeam)) },
@@ -842,13 +970,13 @@ fun AdminScreen(
                                     }
                                     Column {
                                         Text(
-                                            text = "${activeTeam.name} Üyelerine Bildirim Gönder",
+                                            text = "$teamDisplayName Üyelerine Bildirim Gönder",
                                             fontSize = 15.sp,
                                             fontWeight = FontWeight.Bold,
                                             color = MaterialTheme.colorScheme.onSurface
                                         )
                                         Text(
-                                            text = "Yalnızca ${activeTeam.name} üyelerine anlık bildirim ve takım duyurusu iletilir.",
+                                            text = "Yalnızca $teamDisplayName üyelerine anlık bildirim ve takım duyurusu iletilir.",
                                             fontSize = 12.sp,
                                             color = ext.textSecondary
                                         )
@@ -889,11 +1017,11 @@ fun AdminScreen(
                                                     message = broadcastMessage.trim(),
                                                     senderName = currentUserProfile?.getFullName() ?: if (isPlatformAdmin) "Yönetici" else "Yetkili Öğretmen",
                                                     teamId = activeTeamId,
-                                                    teamName = activeTeam.name
+                                                    teamName = teamDisplayName
                                                 )
                                                 broadcastTitle = ""
                                                 broadcastMessage = ""
-                                                Toast.makeText(context, "Bildirim ${activeTeam.name} üyelerine gönderildi!", Toast.LENGTH_LONG).show()
+                                                Toast.makeText(context, "Bildirim $teamDisplayName üyelerine gönderildi!", Toast.LENGTH_LONG).show()
                                             } catch (ce: CancellationException) {
                                                 throw ce
                                             } catch (e: Exception) {
@@ -985,18 +1113,66 @@ fun AdminScreen(
             }
 
                 AdminSection.TEAM_INFO -> {
-                    TeamInfoEditorTab(
-                        activeTeam = activeTeam,
+                    activeTeam?.let { team ->
+                        TeamInfoEditorTab(
+                            activeTeam = team,
+                            repository = repository,
+                            onTeamDeleted = onTeamDeleted
+                        )
+                    }
+                }
+
+                AdminSection.MODERATION -> {
+                    UgcModerationTab(
+                        reports = ugcReports,
                         repository = repository,
-                        onTeamDeleted = onTeamDeleted
+                        currentUserProfile = currentUserProfile
                     )
+                }
+
+                AdminSection.PLATFORM_APPLICATIONS -> {
+                    TeamApplicationsTab(
+                        pendingApplications = pendingTeamApplicationsForAdmin,
+                        repository = repository
+                    )
+                }
+
+                AdminSection.PLATFORM_TEAMS -> {
+                    PlatformTeamsOverviewTab(
+                        teams = allPlatformTeamsForAdmin,
+                        liveMemberCounts = liveMemberCountsForAdmin,
+                        repository = repository
+                    )
+                }
+
+                AdminSection.PLATFORM_USERS -> {
+                    AllPlatformUsersTab(
+                        users = allPlatformUsersForAdmin,
+                        allMemberships = allTeamMembershipsForAdmin,
+                        allTeams = allPlatformTeamsForAdmin,
+                        latestRelease = latestRelease
+                    )
+                }
+
+                AdminSection.PLATFORM_SUPPORT -> {
+                    AdminSupportTab(
+                        tickets = allSupportTicketsForAdmin,
+                        repository = repository,
+                        currentUserProfile = currentUserProfile,
+                        teamId = PLATFORM_MAIN_TEAM_ID,
+                        teamName = "BlackSea Robotics"
+                    )
+                }
+
+                AdminSection.PLATFORM_AI_REPORTS -> {
+                    AiReportsAdminTab(reports = aiReports)
                 }
             }
         }
     }
 
     // Comprehensive Member & Role Management Dialog
-    if (memberToEdit != null) {
+    if (memberToEdit != null && activeTeam != null) {
         val member = memberToEdit!!
         EditMemberRolesDialog(
             member = member,
@@ -1023,13 +1199,13 @@ fun AdminScreen(
         )
     }
 
-    if (showStepDownConfirm) {
+    if (showStepDownConfirm && activeTeam != null) {
         AlertDialog(
             onDismissRequest = { if (!isPerformingUserAction) showStepDownConfirm = false },
             title = { Text("Yetkili Olmayı Bırak", fontWeight = FontWeight.Bold) },
             text = {
                 Text(
-                    "${activeTeam.name} takımında en az bir diğer aktif yetkili bulunduğu için yöneticilik/öğretmen yetkilerinizi devredip standart takım üyesi olarak devam edebilirsiniz. Onaylıyor musunuz?",
+                    "$teamDisplayName takımında en az bir diğer aktif yetkili bulunduğu için yöneticilik/öğretmen yetkilerinizi devredip standart takım üyesi olarak devam edebilirsiniz. Onaylıyor musunuz?",
                     color = ext.textSecondary,
                     fontSize = 13.sp,
                     lineHeight = 19.sp
@@ -1079,7 +1255,7 @@ fun AdminScreen(
     }
 
     // New Announcement Dialog
-    if (showNewAnnouncementDialog) {
+    if (showNewAnnouncementDialog && activeTeam != null) {
         NewAnnouncementDialog(
             onDismiss = { showNewAnnouncementDialog = false },
             onSubmit = { title, content, isPinned ->
@@ -1091,7 +1267,7 @@ fun AdminScreen(
                             authorName = currentUserProfile?.getFullName() ?: if (isPlatformAdmin) "Yönetici" else "Yetkili Öğretmen",
                             isPinned = isPinned,
                             teamId = activeTeamId,
-                            teamName = activeTeam.name
+                            teamName = teamDisplayName
                         )
                         showNewAnnouncementDialog = false
                         Toast.makeText(context, "Duyuru yayınlandı!", Toast.LENGTH_SHORT).show()
@@ -1106,7 +1282,7 @@ fun AdminScreen(
     }
 
     // Revoke Team Membership Confirmation Dialog
-    if (memberToRevoke != null) {
+    if (memberToRevoke != null && activeTeam != null) {
         val target = memberToRevoke!!
         val displayName = target.userName.ifBlank { target.userEmail }
         var revokeReason by remember(target.userId) { mutableStateOf("") }
@@ -1118,7 +1294,7 @@ fun AdminScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        "$displayName kullanıcısının ${activeTeam.name} erişimi askıya alınacaktır. Üye yeniden başvuru yapmadan askıya alma kararına itiraz edebilir.",
+                        "$displayName kullanıcısının $teamDisplayName erişimi askıya alınacaktır. Üye yeniden başvuru yapmadan askıya alma kararına itiraz edebilir.",
                         color = ext.textSecondary,
                         fontSize = 13.sp,
                         lineHeight = 19.sp
@@ -1176,7 +1352,7 @@ fun AdminScreen(
     }
 
     // Remove Member From Team Confirmation Dialog
-    if (memberToRemove != null) {
+    if (memberToRemove != null && activeTeam != null) {
         val target = memberToRemove!!
         val displayName = target.userName.ifBlank { target.userEmail }
         AlertDialog(
@@ -1184,7 +1360,7 @@ fun AdminScreen(
             title = { Text("Üyeyi Takımdan Çıkar", fontWeight = FontWeight.Bold, color = ext.dangerText) },
             text = {
                 Text(
-                    "$displayName (${target.userEmail}) kullanıcısının ${activeTeam.name} üyeliği silinecektir. Devam etmek istiyor musunuz?",
+                    "$displayName (${target.userEmail}) kullanıcısının $teamDisplayName üyeliği silinecektir. Devam etmek istiyor musunuz?",
                     color = ext.textSecondary
                 )
             },

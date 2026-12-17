@@ -9,7 +9,7 @@
   "scripts": {
     "lint": "tsc --noEmit",
     "build": "tsc",
-    "test": "node --test test/notifications.test.js"
+    "test": "tsc && node --test test/*.test.js"
   },
   "dependencies": {
     "firebase-admin": "^13.0.0",

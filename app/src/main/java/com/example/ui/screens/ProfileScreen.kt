@@ -16,8 +16,6 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -25,13 +23,16 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ExitToApp
 import androidx.compose.material.icons.automirrored.filled.Logout
+import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.DeleteForever
-import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Gavel
+import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.LocationOn
+import androidx.compose.material.icons.filled.PrivacyTip
 import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.Security
+import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -39,19 +40,15 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ExposedDropdownMenuBox
-import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -67,28 +64,46 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.credentials.CredentialManager
+import androidx.credentials.CustomCredential
+import androidx.credentials.GetCredentialRequest
+import androidx.credentials.exceptions.GetCredentialCancellationException
+import com.example.R
 import com.example.data.BlackseaRepository
+import com.example.data.RecentLoginRequiredException
+import com.example.model.PLATFORM_MAIN_TEAM_ID
 import com.example.model.TeamInfo
 import com.example.model.TeamMembership
 import com.example.model.TeamType
 import com.example.model.UserProfile
 import com.example.ui.components.AppUpdatesCard
+import com.example.ui.components.BlockedUsersDialog
 import com.example.ui.components.EditProfileDialog
+import com.example.ui.components.PrivacyPolicyDialog
 import com.example.ui.components.TeamBadge
 import com.example.ui.components.TeamLogoBadge
+import com.example.ui.components.TermsOfUseDialog
 import com.example.ui.components.UserRolesRow
 import com.example.ui.components.parseTeamColor
 import com.example.ui.theme.blackseaColors
 import com.example.util.sanitizeUserErrorMessage
+import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
+import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
+import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential.Companion.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
+import com.google.firebase.Firebase
+import com.google.firebase.auth.GoogleAuthProvider
+import com.google.firebase.auth.auth
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.tasks.await
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun ProfileScreen(
     currentUserProfile: UserProfile?,
-    activeTeam: TeamInfo = TeamInfo.mainBlackseaTeam(),
+    activeTeam: TeamInfo? = TeamInfo.mainBlackseaTeam(),
     activeMembership: TeamMembership? = null,
+    isPlatformAdmin: Boolean = false,
     repository: BlackseaRepository? = null,
     updateManager: com.example.update.AppUpdateManager? = null,
     onShowUpdateDialog: (com.example.update.AppReleaseInfo) -> Unit = {},
@@ -102,6 +117,7 @@ fun ProfileScreen(
     val ext = MaterialTheme.blackseaColors
     val scope = rememberCoroutineScope()
     val credentialManager = remember { CredentialManager.create(context) }
+
     var showEditDialog by remember { mutableStateOf(false) }
     var showSignOutConfirmation by remember { mutableStateOf(false) }
     var showLeaveTeamStep1 by remember { mutableStateOf(false) }
@@ -109,15 +125,31 @@ fun ProfileScreen(
     var isLeavingTeam by remember { mutableStateOf(false) }
     var showDeleteStep1 by remember { mutableStateOf(false) }
     var showDeleteStep2 by remember { mutableStateOf(false) }
+    var showReauthRequiredDialog by remember { mutableStateOf(false) }
     var isDeletingAccount by remember { mutableStateOf(false) }
+    var showBlockedUsersDialog by remember { mutableStateOf(false) }
+    var showPrivacyDialog by remember { mutableStateOf(false) }
+    var showTermsDialog by remember { mutableStateOf(false) }
 
-    val isAdmin = activeMembership?.isManagerInTeam() == true || currentUserProfile?.isManagerAccount() == true
+    val knownMemberships by remember(repository, activeTeam?.id) {
+        if (repository != null && activeTeam != null) {
+            repository.observeTeamMemberships(activeTeam.id)
+        } else {
+            flowOf(emptyList())
+        }
+    }.collectAsState(initial = emptyList())
+
+    val isAdmin = activeMembership?.isManagerInTeam() == true ||
+        (activeTeam != null && currentUserProfile?.isManagerAccount() == true) ||
+        isPlatformAdmin
     val activeSubTeam = activeMembership?.subTeam?.ifBlank { currentUserProfile?.team }
         ?: (currentUserProfile?.team ?: TeamType.GENERAL.displayName)
     val activeRoles = activeMembership?.roles?.ifEmpty { currentUserProfile?.roles.orEmpty() }
         ?: currentUserProfile?.roles.orEmpty().ifEmpty { listOf(currentUserProfile?.role ?: "Takım Üyesi") }
-    val teamAccent = parseTeamColor(activeTeam.accentColorHex, ext.accentBlue)
-    val canLeaveCurrentTeam = repository != null && activeMembership != null
+    val teamAccent = parseTeamColor(activeTeam?.accentColorHex.orEmpty(), ext.accentBlue)
+    val canLeaveCurrentTeam = repository != null && activeTeam != null && activeMembership != null
+    val blockedUserIds = currentUserProfile?.blockedUserIds.orEmpty()
+    val currentUid = currentUserProfile?.userId?.ifBlank { currentUserProfile.id }.orEmpty()
 
     Column(
         modifier = modifier
@@ -181,30 +213,39 @@ fun ProfileScreen(
                     color = ext.textSecondary
                 )
 
-                Spacer(modifier = Modifier.height(12.dp))
-
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    TeamBadge(teamName = activeSubTeam)
+                if (activeTeam != null) {
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        TeamBadge(teamName = activeSubTeam)
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                    UserRolesRow(roles = activeRoles)
+                } else if (currentUserProfile?.isPlatformManagerAccount() == true) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    UserRolesRow(roles = listOf("Platform Yöneticisi"))
                 }
-
-                Spacer(modifier = Modifier.height(8.dp))
-
-                UserRolesRow(roles = activeRoles)
 
                 if (repository != null && currentUserProfile != null) {
                     Spacer(modifier = Modifier.height(14.dp))
                     OutlinedButton(
                         onClick = { showEditDialog = true },
-                        modifier = Modifier.fillMaxWidth().height(42.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("profile_edit_button"),
                         shape = RoundedCornerShape(10.dp),
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = ext.accentBlue)
                     ) {
                         Icon(imageVector = Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Profili ve Ekibi Düzenle", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            text = if (activeTeam != null) "Profili ve Ekibi Düzenle" else "Profili Düzenle",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
                     }
                 }
 
@@ -216,7 +257,10 @@ fun ProfileScreen(
                             containerColor = ext.adminRedSolid,
                             contentColor = Color.White
                         ),
-                        modifier = Modifier.fillMaxWidth().height(42.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("profile_admin_button"),
                         shape = RoundedCornerShape(10.dp)
                     ) {
                         Icon(imageVector = Icons.Default.Security, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -235,7 +279,7 @@ fun ProfileScreen(
             }
         }
 
-        // Active Team & Switcher Card
+        // Active Team & Switcher Card (or Teamless Card)
         Card(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(16.dp),
@@ -247,141 +291,190 @@ fun ProfileScreen(
                 modifier = Modifier.padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
+                if (activeTeam == null) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        TeamLogoBadge(team = activeTeam, size = 44)
+                        Surface(
+                            shape = CircleShape,
+                            color = ext.accentBlueContainer,
+                            modifier = Modifier.size(44.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Default.Groups,
+                                    contentDescription = "Aktif Takım Yok",
+                                    tint = ext.accentBlue,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                        }
                         Column {
                             Text(
-                                text = "Aktif Çalışma Takımı",
-                                fontSize = 11.sp,
-                                color = ext.textMuted
+                                text = "Aktif Takım Yok",
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface
                             )
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = "Bir takıma katılabilir veya yeni takım oluşturabilirsiniz.",
+                                fontSize = 12.sp,
+                                color = ext.textSecondary
+                            )
+                        }
+                    }
+
+                    OutlinedButton(
+                        onClick = onSwitchTeam,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("profile_switch_team_button"),
+                        shape = RoundedCornerShape(10.dp),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = ext.accentBlue)
+                    ) {
+                        Icon(imageVector = Icons.Default.SwapHoriz, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Takım Seç / Katıl", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            TeamLogoBadge(team = activeTeam, size = 44)
+                            Column {
                                 Text(
-                                    text = activeTeam.name.ifBlank { "BlackSea Robotics" },
-                                    fontSize = 15.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onSurface
+                                    text = "Aktif Çalışma Takımı",
+                                    fontSize = 11.sp,
+                                    color = ext.textMuted
                                 )
-                                if (activeTeam.shortCode.isNotBlank()) {
-                                    Surface(
-                                        shape = RoundedCornerShape(6.dp),
-                                        color = teamAccent.copy(alpha = 0.14f)
-                                    ) {
-                                        Text(
-                                            text = activeTeam.shortCode,
-                                            color = teamAccent,
-                                            fontSize = 10.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                        )
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(
+                                        text = activeTeam.name.ifBlank { "BlackSea Robotics" },
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    if (activeTeam.shortCode.isNotBlank()) {
+                                        Surface(
+                                            shape = RoundedCornerShape(6.dp),
+                                            color = teamAccent.copy(alpha = 0.14f)
+                                        ) {
+                                            Text(
+                                                text = activeTeam.shortCode,
+                                                color = teamAccent,
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                            )
+                                        }
                                     }
                                 }
                             }
                         }
                     }
-                }
 
-                if (activeTeam.schoolName.isNotBlank() || activeTeam.city.isNotBlank()) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.School,
-                            contentDescription = null,
-                            tint = teamAccent,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Column {
-                            Text(text = "Kurum / Okul ve Şehir", fontSize = 11.sp, color = ext.textMuted)
+                    if (activeTeam.schoolName.isNotBlank() || activeTeam.city.isNotBlank()) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.School,
+                                contentDescription = null,
+                                tint = teamAccent,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Column {
+                                Text(text = "Kurum / Okul ve Şehir", fontSize = 11.sp, color = ext.textMuted)
+                                Text(
+                                    text = listOf(activeTeam.schoolName, activeTeam.city).filter { it.isNotBlank() }.joinToString(" • "),
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+                    }
+
+                    if (activeTeam.competition.isNotBlank()) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.LocationOn,
+                                contentDescription = null,
+                                tint = ext.amberText,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Column {
+                                Text(text = "Yarışma / Alan", fontSize = 11.sp, color = ext.textMuted)
+                                Text(
+                                    text = activeTeam.competition,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+                    }
+
+                    val bannerQuote = activeTeam.motto.ifBlank { activeTeam.description }
+                    if (bannerQuote.isNotBlank()) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            border = BorderStroke(1.dp, ext.cardBorder),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
                             Text(
-                                text = listOf(activeTeam.schoolName, activeTeam.city).filter { it.isNotBlank() }.joinToString(" • "),
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onSurface
+                                text = bannerQuote,
+                                color = ext.amberText,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.padding(vertical = 10.dp, horizontal = 12.dp)
                             )
                         }
                     }
-                }
 
-                if (activeTeam.competition.isNotBlank()) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.LocationOn,
-                            contentDescription = null,
-                            tint = ext.amberText,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Column {
-                            Text(text = "Yarışma / Alan", fontSize = 11.sp, color = ext.textMuted)
-                            Text(
-                                text = activeTeam.competition,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                        }
-                    }
-                }
-
-                val bannerQuote = activeTeam.motto.ifBlank { activeTeam.description }
-                if (bannerQuote.isNotBlank()) {
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant,
-                        border = BorderStroke(1.dp, ext.cardBorder),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(
-                            text = bannerQuote,
-                            color = ext.amberText,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.padding(vertical = 10.dp, horizontal = 12.dp)
-                        )
-                    }
-                }
-
-                OutlinedButton(
-                    onClick = onSwitchTeam,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(44.dp)
-                        .testTag("profile_switch_team_button"),
-                    shape = RoundedCornerShape(10.dp),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = teamAccent)
-                ) {
-                    Icon(imageVector = Icons.Default.SwapHoriz, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Takım Değiştir / Tüm Takımlar", fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                }
-
-                if (canLeaveCurrentTeam) {
                     OutlinedButton(
-                        onClick = { showLeaveTeamStep1 = true },
+                        onClick = onSwitchTeam,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(min = 44.dp)
-                            .testTag("leave_team_button"),
+                            .heightIn(min = 48.dp)
+                            .testTag("profile_switch_team_button"),
                         shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(1.dp, ext.dangerText.copy(alpha = 0.45f)),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = ext.dangerText)
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = teamAccent)
                     ) {
-                        Icon(imageVector = Icons.AutoMirrored.Filled.Logout, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Icon(imageVector = Icons.Default.SwapHoriz, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Ekipten Ayrıl (Takım Kaydımı Sil)", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Text("Takım Değiştir / Tüm Takımlar", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    }
+
+                    if (canLeaveCurrentTeam) {
+                        OutlinedButton(
+                            onClick = { showLeaveTeamStep1 = true },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("leave_team_button"),
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, ext.dangerText.copy(alpha = 0.45f)),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = ext.dangerText)
+                        ) {
+                            Icon(imageVector = Icons.AutoMirrored.Filled.Logout, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Ekipten Ayrıl (Takım Kaydımı Sil)", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
                     }
                 }
             }
@@ -396,19 +489,95 @@ fun ProfileScreen(
 
         com.example.ui.components.SupportCenterButtonCard(
             currentUserProfile = currentUserProfile,
-            teamId = activeTeam.id,
-            teamName = activeTeam.name,
-            userSubTeam = activeSubTeam,
+            teamId = activeTeam?.id ?: PLATFORM_MAIN_TEAM_ID,
+            teamName = activeTeam?.name ?: "BlackSea Robotics",
+            userSubTeam = if (activeTeam != null) activeSubTeam else "Genel Kullanıcı",
             repository = repository,
             updateManager = mgr
         )
+
+        // Security, Blocking & Legal Card
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(16.dp),
+            border = BorderStroke(1.dp, ext.cardBorder),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Shield,
+                        contentDescription = null,
+                        tint = ext.accentBlue,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Text(
+                        text = "Güvenlik & Yasal Bilgiler",
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+
+                if (repository != null) {
+                    OutlinedButton(
+                        onClick = { showBlockedUsersDialog = true },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("profile_blocked_users_button"),
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Icon(imageVector = Icons.Default.Block, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Engellenen Kullanıcılar (${blockedUserIds.size})",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+
+                OutlinedButton(
+                    onClick = { showPrivacyDialog = true },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("profile_privacy_policy_button"),
+                    shape = RoundedCornerShape(10.dp)
+                ) {
+                    Icon(imageVector = Icons.Default.PrivacyTip, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Gizlilik Politikası", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                }
+
+                OutlinedButton(
+                    onClick = { showTermsDialog = true },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("profile_terms_of_use_button"),
+                    shape = RoundedCornerShape(10.dp)
+                ) {
+                    Icon(imageVector = Icons.Default.Gavel, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Kullanım Koşulları", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
 
         // Sign Out Button
         OutlinedButton(
             onClick = { showSignOutConfirmation = true },
             modifier = Modifier
                 .fillMaxWidth()
-                .height(48.dp)
+                .heightIn(min = 48.dp)
                 .testTag("sign_out_button"),
             shape = RoundedCornerShape(12.dp),
             border = BorderStroke(1.dp, ext.dangerText.copy(alpha = 0.45f)),
@@ -432,7 +601,7 @@ fun ProfileScreen(
                 onClick = { showDeleteStep1 = true },
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(48.dp)
+                    .heightIn(min = 48.dp)
                     .testTag("delete_own_account_button"),
                 colors = ButtonDefaults.textButtonColors(contentColor = ext.dangerText)
             ) {
@@ -455,7 +624,7 @@ fun ProfileScreen(
         Spacer(modifier = Modifier.height(8.dp))
 
         Text(
-            text = "${activeTeam.name.uppercase()} • BlackSea Robotics Platformu v${mgr.getCurrentVersionName()}",
+            text = "${(activeTeam?.name ?: "BlackSea Robotics").uppercase()} • BlackSea Robotics Platformu v${mgr.getCurrentVersionName()}",
             fontSize = 11.sp,
             color = ext.textMuted,
             textAlign = TextAlign.Center
@@ -464,7 +633,38 @@ fun ProfileScreen(
         Spacer(modifier = Modifier.height(16.dp).navigationBarsPadding())
     }
 
-    if (showLeaveTeamStep1 && repository != null) {
+    if (showBlockedUsersDialog && repository != null) {
+        BlockedUsersDialog(
+            blockedUserIds = blockedUserIds,
+            knownMemberships = knownMemberships,
+            onUnblockUser = { targetId ->
+                if (currentUid.isNotBlank()) {
+                    scope.launch {
+                        val res = repository.unblockUser(currentUid, targetId)
+                        if (res.isSuccess) {
+                            Toast.makeText(context, "Kullanıcının engeli kaldırıldı.", Toast.LENGTH_SHORT).show()
+                        } else {
+                            Toast.makeText(
+                                context,
+                                sanitizeUserErrorMessage(res.exceptionOrNull(), "Engel kaldırılamadı."),
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    }
+                }
+            },
+            onDismiss = { showBlockedUsersDialog = false }
+        )
+    }
+
+    if (showPrivacyDialog) {
+        PrivacyPolicyDialog(onDismiss = { showPrivacyDialog = false })
+    }
+    if (showTermsDialog) {
+        TermsOfUseDialog(onDismiss = { showTermsDialog = false })
+    }
+
+    if (showLeaveTeamStep1 && repository != null && activeTeam != null) {
         AlertDialog(
             onDismissRequest = { showLeaveTeamStep1 = false },
             icon = {
@@ -491,20 +691,20 @@ fun ProfileScreen(
                         showLeaveTeamStep2 = true
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = ext.dangerSolid, contentColor = Color.White),
-                    modifier = Modifier.testTag("leave_team_step1_confirm")
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("leave_team_step1_confirm")
                 ) {
                     Text("Devam Et", fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showLeaveTeamStep1 = false }) {
+                TextButton(onClick = { showLeaveTeamStep1 = false }, modifier = Modifier.heightIn(min = 48.dp)) {
                     Text("Vazgeç")
                 }
             }
         )
     }
 
-    if (showLeaveTeamStep2 && repository != null) {
+    if (showLeaveTeamStep2 && repository != null && activeTeam != null) {
         AlertDialog(
             onDismissRequest = { if (!isLeavingTeam) showLeaveTeamStep2 = false },
             icon = {
@@ -552,7 +752,7 @@ fun ProfileScreen(
                     },
                     enabled = !isLeavingTeam,
                     colors = ButtonDefaults.buttonColors(containerColor = ext.dangerSolid, contentColor = Color.White),
-                    modifier = Modifier.testTag("leave_team_step2_confirm")
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("leave_team_step2_confirm")
                 ) {
                     if (isLeavingTeam) {
                         CircularProgressIndicator(modifier = Modifier.size(16.dp), color = Color.White, strokeWidth = 2.dp)
@@ -562,7 +762,7 @@ fun ProfileScreen(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showLeaveTeamStep2 = false }, enabled = !isLeavingTeam) {
+                TextButton(onClick = { showLeaveTeamStep2 = false }, enabled = !isLeavingTeam, modifier = Modifier.heightIn(min = 48.dp)) {
                     Text("İptal")
                 }
             }
@@ -601,13 +801,13 @@ fun ProfileScreen(
                         containerColor = ext.dangerSolid,
                         contentColor = Color.White
                     ),
-                    modifier = Modifier.testTag("delete_own_account_step1_confirm")
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("delete_own_account_step1_confirm")
                 ) {
                     Text("Devam Et", fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showDeleteStep1 = false }) {
+                TextButton(onClick = { showDeleteStep1 = false }, modifier = Modifier.heightIn(min = 48.dp)) {
                     Text("Vazgeç")
                 }
             }
@@ -652,6 +852,9 @@ fun ProfileScreen(
                                 onAccountDeleted()
                             } catch (ce: CancellationException) {
                                 throw ce
+                            } catch (_: RecentLoginRequiredException) {
+                                showDeleteStep2 = false
+                                showReauthRequiredDialog = true
                             } catch (e: Exception) {
                                 Toast.makeText(
                                     context,
@@ -668,7 +871,7 @@ fun ProfileScreen(
                         containerColor = ext.dangerSolid,
                         contentColor = Color.White
                     ),
-                    modifier = Modifier.testTag("delete_own_account_step2_confirm")
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("delete_own_account_step2_confirm")
                 ) {
                     if (isDeletingAccount) {
                         CircularProgressIndicator(
@@ -684,7 +887,108 @@ fun ProfileScreen(
             dismissButton = {
                 TextButton(
                     onClick = { showDeleteStep2 = false },
-                    enabled = !isDeletingAccount
+                    enabled = !isDeletingAccount,
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text("İptal")
+                }
+            }
+        )
+    }
+
+    if (showReauthRequiredDialog && repository != null) {
+        AlertDialog(
+            onDismissRequest = { if (!isDeletingAccount) showReauthRequiredDialog = false },
+            icon = {
+                Icon(
+                    imageVector = Icons.Default.Security,
+                    contentDescription = "Yeniden Doğrulama",
+                    tint = ext.dangerText,
+                    modifier = Modifier.size(32.dp)
+                )
+            },
+            title = {
+                Text("Google Hesabınızı Doğrulayın", fontWeight = FontWeight.Bold)
+            },
+            text = {
+                Text(
+                    "Güvenlik gereği hesabınızı kalıcı olarak silmeden önce Google hesabınızla yeniden doğrulama yapmanız gerekiyor.",
+                    color = ext.textSecondary,
+                    fontSize = 13.sp,
+                    lineHeight = 19.sp
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val activity = context.findActivity()
+                        val clientId = try {
+                            context.getString(R.string.default_web_client_id)
+                        } catch (_: Exception) {
+                            ""
+                        }
+                        if (activity == null || clientId.isBlank()) {
+                            Toast.makeText(context, "Google doğrulama başlatılamadı.", Toast.LENGTH_LONG).show()
+                            return@Button
+                        }
+                        isDeletingAccount = true
+                        scope.launch {
+                            try {
+                                val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId).build()
+                                val request = GetCredentialRequest.Builder().addCredentialOption(signInOption).build()
+                                val result = credentialManager.getCredential(activity, request)
+                                val credential = result.credential
+                                if (credential is CustomCredential && credential.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
+                                    val googleIdToken = GoogleIdTokenCredential.createFrom(credential.data).idToken
+                                    val authCred = GoogleAuthProvider.getCredential(googleIdToken, null)
+                                    val firebaseUser = Firebase.auth.currentUser
+                                        ?: throw IllegalStateException("Oturum bulunamadı.")
+                                    firebaseUser.reauthenticate(authCred).await()
+                                    repository.deleteOwnAccount()
+                                    showReauthRequiredDialog = false
+                                    Toast.makeText(context, "Hesabınız kalıcı olarak silindi.", Toast.LENGTH_LONG).show()
+                                    onAccountDeleted()
+                                } else {
+                                    Toast.makeText(context, "Google kimlik doğrulaması geçersiz.", Toast.LENGTH_LONG).show()
+                                }
+                            } catch (ce: CancellationException) {
+                                throw ce
+                            } catch (_: GetCredentialCancellationException) {
+                                Toast.makeText(context, "Doğrulama iptal edildi.", Toast.LENGTH_SHORT).show()
+                            } catch (e: Exception) {
+                                Toast.makeText(
+                                    context,
+                                    sanitizeUserErrorMessage(e, "Yeniden doğrulama başarısız oldu."),
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            } finally {
+                                isDeletingAccount = false
+                            }
+                        }
+                    },
+                    enabled = !isDeletingAccount,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = ext.dangerSolid,
+                        contentColor = Color.White
+                    ),
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("reauth_delete_account_button")
+                ) {
+                    if (isDeletingAccount) {
+                        CircularProgressIndicator(
+                            color = Color.White,
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp
+                        )
+                    } else {
+                        Text("Google ile Yeniden Doğrula ve Sil", fontWeight = FontWeight.Bold)
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showReauthRequiredDialog = false },
+                    enabled = !isDeletingAccount,
+                    modifier = Modifier.heightIn(min = 48.dp)
                 ) {
                     Text("İptal")
                 }
@@ -714,13 +1018,14 @@ fun ProfileScreen(
                     colors = ButtonDefaults.buttonColors(
                         containerColor = ext.dangerSolid,
                         contentColor = Color.White
-                    )
+                    ),
+                    modifier = Modifier.heightIn(min = 48.dp)
                 ) {
                     Text("Çıkış Yap", color = Color.White, fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showSignOutConfirmation = false }) {
+                TextButton(onClick = { showSignOutConfirmation = false }, modifier = Modifier.heightIn(min = 48.dp)) {
                     Text("İptal")
                 }
             }
@@ -732,7 +1037,7 @@ fun ProfileScreen(
         EditProfileDialog(
             currentProfile = currentUserProfile,
             activeSubTeam = activeSubTeam,
-            showSubTeamPicker = true,
+            showSubTeamPicker = activeTeam != null,
             isSaving = isSavingProfile,
             onDismiss = { if (!isSavingProfile) showEditDialog = false },
             onSave = { trimmedFirst, trimmedLast, trimmedUsername, selectedTeam ->
@@ -745,8 +1050,8 @@ fun ProfileScreen(
                             firstName = trimmedFirst,
                             lastName = trimmedLast,
                             username = trimmedUsername,
-                            activeTeamId = activeTeam.id,
-                            subTeam = selectedTeam
+                            activeTeamId = activeTeam?.id.orEmpty(),
+                            subTeam = if (activeTeam != null) selectedTeam else ""
                         )
                         showEditDialog = false
                         Toast.makeText(context, "Profil güncellendi!", Toast.LENGTH_SHORT).show()

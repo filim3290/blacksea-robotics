@@ -12,6 +12,7 @@ const val PLATFORM_MAIN_TEAM_ID = "blacksea_robotics"
 const val PLATFORM_FOUNDER_EMAIL = "filim3290@gmail.com"
 const val BLACKSEA_AUTHORIZED_TEACHER_EMAIL = "mehmetilkerbas@gmail.com"
 const val BLACKSEA_AUTHORIZED_TEACHER_NAME = "Mehmet İlker Baş"
+const val CURRENT_UGC_TERMS_VERSION = "2026.12.1"
 
 enum class TeamType(val displayName: String, val description: String) {
     GENERAL("Genel Ekip", "Tüm takım üyelerinin ortak iletişim ve çalışma alanı"),
@@ -450,11 +451,19 @@ data class UserProfile(
     val activeTeamId: String = "",
     val appVersionName: String = "",
     val appVersionCode: Int = 0,
+    val blockedUserIds: List<String> = emptyList(),
+    val termsVersion: String = "",
+    val termsAcceptedAt: Timestamp? = null,
+    val privacyAcceptedAt: Timestamp? = null,
     @get:Exclude @field:Exclude
     val isTeamContextApplied: Boolean = false,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
+    fun hasAcceptedCurrentUgcTerms(): Boolean =
+        termsVersion == CURRENT_UGC_TERMS_VERSION &&
+            termsAcceptedAt != null &&
+            privacyAcceptedAt != null
     fun getFullName(): String {
         val trimmedFirst = firstName.trim()
         val trimmedLast = lastName.trim()
@@ -484,6 +493,11 @@ data class UserProfile(
     }
 
     fun isManagerAccount(): Boolean {
+        if (isTeamContextApplied) {
+            return isSuperAdmin ||
+                role in PredefinedRoles.MANAGEMENT_ROLES ||
+                roles.any { it in PredefinedRoles.MANAGEMENT_ROLES }
+        }
         return isPlatformManagerAccount() ||
             isBlackseaAuthorizedTeacherAccount() ||
             isSuperAdmin ||
@@ -499,8 +513,18 @@ fun UserProfile.withTeamContext(
     teamId: String,
     membership: TeamMembership?
 ): UserProfile {
-    if (membership == null) return this
     val isFounder = isPlatformManagerAccount()
+    if (membership == null) {
+        val hasMainFallback = teamId == PLATFORM_MAIN_TEAM_ID && isFounder
+        return copy(
+            role = if (hasMainFallback) role else "Takım Üyesi",
+            roles = if (hasMainFallback) roles else listOf("Takım Üyesi"),
+            isSuperAdmin = hasMainFallback,
+            isPlatformAdmin = isFounder,
+            isTeamContextApplied = true,
+            activeTeamId = teamId
+        )
+    }
     return copy(
         team = membership.subTeam.ifBlank { team },
         role = membership.role.ifBlank { role },
@@ -649,6 +673,10 @@ fun formatMessagesForClipboard(messages: List<ChatMessage>): String {
     }
 }
 
+@JvmName("excludingBlockedMessages")
+fun List<ChatMessage>.excludingBlocked(blockedUserIds: Set<String>): List<ChatMessage> =
+    if (blockedUserIds.isEmpty()) this else filter { it.senderId !in blockedUserIds }
+
 @Keep
 @IgnoreExtraProperties
 data class IdeaItem(
@@ -686,6 +714,14 @@ data class IdeaComment(
     val text: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null
 )
+
+@JvmName("excludingBlockedIdeas")
+fun List<IdeaItem>.excludingBlocked(blockedUserIds: Set<String>): List<IdeaItem> =
+    if (blockedUserIds.isEmpty()) this else filter { it.authorId !in blockedUserIds }
+
+@JvmName("excludingBlockedIdeaComments")
+fun List<IdeaComment>.excludingBlocked(blockedUserIds: Set<String>): List<IdeaComment> =
+    if (blockedUserIds.isEmpty()) this else filter { it.authorId !in blockedUserIds }
 
 @Keep
 @IgnoreExtraProperties
@@ -725,6 +761,10 @@ data class SharedProjectFile(
         }
     }
 }
+
+@JvmName("excludingBlockedFiles")
+fun List<SharedProjectFile>.excludingBlocked(blockedUserIds: Set<String>): List<SharedProjectFile> =
+    if (blockedUserIds.isEmpty()) this else filter { it.uploadedById !in blockedUserIds }
 
 @Keep
 @IgnoreExtraProperties
@@ -907,3 +947,72 @@ object SupportFaqData {
         )
     )
 }
+
+object UgcReportTargetType {
+    const val MESSAGE = "message"
+    const val IDEA = "idea"
+    const val COMMENT = "comment"
+    const val FILE = "file"
+
+    val ALL = listOf(MESSAGE, IDEA, COMMENT, FILE)
+
+    fun displayName(raw: String): String = when (raw.trim().lowercase()) {
+        MESSAGE -> "Sohbet Mesajı"
+        IDEA -> "Fikir"
+        COMMENT -> "Yorum"
+        FILE -> "Dosya"
+        else -> "İçerik"
+    }
+}
+
+object UgcReportStatus {
+    const val OPEN = "open"
+    const val REVIEWING = "reviewing"
+    const val RESOLVED = "resolved"
+    const val DISMISSED = "dismissed"
+
+    val ALL = listOf(OPEN, REVIEWING, RESOLVED, DISMISSED)
+
+    fun displayName(raw: String): String = when (raw.trim().lowercase()) {
+        REVIEWING -> "İnceleniyor"
+        RESOLVED -> "Çözüldü"
+        DISMISSED -> "Reddedildi"
+        else -> "Açık"
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class UgcReport(
+    @DocumentId val id: String = "",
+    val teamId: String = PLATFORM_MAIN_TEAM_ID,
+    val targetType: String = UgcReportTargetType.MESSAGE,
+    val targetId: String = "",
+    val roomId: String = "",
+    val targetPreview: String = "",
+    val reportedUserId: String = "",
+    val reportedUserName: String = "",
+    val reporterId: String = "",
+    val reason: String = "",
+    val details: String = "",
+    val status: String = UgcReportStatus.OPEN,
+    val resolutionNote: String = "",
+    val resolvedById: String = "",
+    val resolvedByName: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class AiResponseReport(
+    @DocumentId val id: String = "",
+    val teamId: String = PLATFORM_MAIN_TEAM_ID,
+    val reporterId: String = "",
+    val reason: String = "",
+    val promptPreview: String = "",
+    val responsePreview: String = "",
+    val status: String = "open",
+    @ServerTimestamp val createdAt: Timestamp? = null
+)
+

@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.util.Log
 import com.example.model.AiDraftAction
 import com.example.model.CalendarEventType
 import com.example.model.CompetitionPrepStage
@@ -19,12 +20,26 @@ import com.example.model.TeamTaskPriority
 import com.example.model.TeamTaskStatus
 import com.example.model.TeamType
 import com.google.firebase.Firebase
+import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
+import com.google.firebase.ai.type.HarmBlockThreshold
+import com.google.firebase.ai.type.HarmCategory
+import com.google.firebase.ai.type.QuotaExceededException
+import com.google.firebase.ai.type.RequestTimeoutException
+import com.google.firebase.ai.type.SafetySetting
 import com.google.firebase.ai.type.Schema
+import com.google.firebase.ai.type.ServerException
+import com.google.firebase.ai.type.ThinkingLevel
 import com.google.firebase.ai.type.content
 import com.google.firebase.ai.type.generationConfig
+import com.google.firebase.ai.type.thinkingConfig
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
@@ -63,7 +78,7 @@ fun parseAiDraftJson(rawJson: String): AiDraftAction {
 
 /**
  * Builds a compact, strictly single-team context summary so Gemini only ever sees the active
- * team's workspace data.
+ * team's workspace data without personal emails, UIDs, or member PII.
  */
 fun buildTeamContextSummary(
     team: TeamInfo,
@@ -212,9 +227,47 @@ suspend fun decodeAndScaleAiBitmap(
 class RoboticsAiRepository {
 
     companion object {
-        private const val MODEL_NAME = "gemini-3.8-flash"
-        private const val TIMEOUT_MS = 60_000L
+        private const val TAG = "RoboticsAiRepository"
+        const val PRIMARY_MODEL_NAME = "gemini-4-hydrogen"
+        const val FALLBACK_MODEL_NAME = "gemini-3.5-flash-lite"
+        const val PRIMARY_TIMEOUT_MS = 25_000L
+        const val FALLBACK_TIMEOUT_MS = 35_000L
+
+        private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
+        private val NON_TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:400|401|403)\\b")
+        private val TRANSIENT_SERVER_ERROR_PHRASES = listOf(
+            "unavailable",
+            "overloaded",
+            "high demand",
+            "resource exhausted",
+            "resource_exhausted",
+            "quota",
+            "rate limit",
+            "too many requests",
+            "deadline exceeded"
+        )
+
+        val PRIMARY_THINKING_LEVEL = ThinkingLevel.LOW
+        val FALLBACK_THINKING_LEVEL = ThinkingLevel.MINIMAL
+
+        val STRICT_SAFETY_SETTINGS = listOf(
+            SafetySetting(HarmCategory.HARASSMENT, HarmBlockThreshold.LOW_AND_ABOVE),
+            SafetySetting(HarmCategory.HATE_SPEECH, HarmBlockThreshold.LOW_AND_ABOVE),
+            SafetySetting(HarmCategory.SEXUALLY_EXPLICIT, HarmBlockThreshold.LOW_AND_ABOVE),
+            SafetySetting(HarmCategory.DANGEROUS_CONTENT, HarmBlockThreshold.LOW_AND_ABOVE)
+        )
+
+        fun isTransientErrorMessage(message: String?): Boolean {
+            val clean = message.orEmpty().lowercase(Locale.ROOT)
+            if ("app check" in clean || NON_TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(clean)) {
+                return false
+            }
+            return TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(clean) ||
+                TRANSIENT_SERVER_ERROR_PHRASES.any { phrase -> phrase in clean }
+        }
     }
+
+    private val strictSafetySettings = STRICT_SAFETY_SETTINGS
 
     private val systemPrompt = content {
         text(
@@ -226,16 +279,31 @@ class RoboticsAiRepository {
             Kurallar:
             - Yanıtlarını net, anlaşılır ve profesyonel Türkçe yaz.
             - Kesin olmayan donanım pinout veya yarışma kuralı ayrıntılarında kullanıcıyı resmi dokümanları doğrulamaya yönlendir.
+            - Zararlı, tehlikeli veya uygunsuz içerik üretme.
             - Asla başka takımlara ait olmayan verileri uydurma; yalnızca sağlanan takım verilerine veya genel mühendislik bilgisine dayan.
             """.trimIndent()
         )
     }
 
-    private val chatModel by lazy {
+    private fun createChatModel(modelName: String, level: ThinkingLevel): GenerativeModel =
         Firebase.ai.generativeModel(
-            modelName = MODEL_NAME,
-            systemInstruction = systemPrompt
+            modelName = modelName,
+            systemInstruction = systemPrompt,
+            safetySettings = strictSafetySettings,
+            generationConfig = generationConfig {
+                thinkingConfig = thinkingConfig {
+                    thinkingLevel = level
+                }
+            }
         )
+
+    // gemini-4-hydrogen defaults to HIGH and rejects MINIMAL with HTTP 400; ThinkingLevel.LOW keeps latency low safely.
+    private val primaryChatModel by lazy {
+        createChatModel(modelName = PRIMARY_MODEL_NAME, level = PRIMARY_THINKING_LEVEL)
+    }
+
+    private val fallbackChatModel by lazy {
+        createChatModel(modelName = FALLBACK_MODEL_NAME, level = FALLBACK_THINKING_LEVEL)
     }
 
     private val draftSchema = Schema.obj(
@@ -265,14 +333,57 @@ class RoboticsAiRepository {
         optionalProperties = listOf("dueDateText", "eventType", "location", "projectCategory")
     )
 
-    private val draftModel by lazy {
+    private fun createDraftModel(modelName: String, level: ThinkingLevel): GenerativeModel =
         Firebase.ai.generativeModel(
-            modelName = MODEL_NAME,
+            modelName = modelName,
+            safetySettings = strictSafetySettings,
             generationConfig = generationConfig {
+                maxOutputTokens = 4096
                 responseMimeType = "application/json"
                 responseSchema = draftSchema
+                thinkingConfig = thinkingConfig {
+                    thinkingLevel = level
+                }
             }
         )
+
+    private val primaryDraftModel by lazy {
+        createDraftModel(modelName = PRIMARY_MODEL_NAME, level = PRIMARY_THINKING_LEVEL)
+    }
+
+    private val fallbackDraftModel by lazy {
+        createDraftModel(modelName = FALLBACK_MODEL_NAME, level = FALLBACK_THINKING_LEVEL)
+    }
+
+    private fun isTransientAiFailure(e: Exception): Boolean {
+        if (e is RequestTimeoutException || e is QuotaExceededException) {
+            return true
+        }
+        if (e is ServerException) {
+            return isTransientErrorMessage(e.message)
+        }
+        return false
+    }
+
+    private suspend fun <T> runWithFallback(
+        primary: GenerativeModel,
+        fallback: GenerativeModel,
+        block: suspend (GenerativeModel) -> T
+    ): T {
+        try {
+            return withTimeout(PRIMARY_TIMEOUT_MS) { block(primary) }
+        } catch (e: TimeoutCancellationException) {
+            currentCoroutineContext().ensureActive()
+            Log.w(TAG, "Primary model timed out after ${PRIMARY_TIMEOUT_MS}ms; falling back to $FALLBACK_MODEL_NAME", e)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (!isTransientAiFailure(e)) {
+                throw e
+            }
+            Log.w(TAG, "Primary model hit transient error; falling back to $FALLBACK_MODEL_NAME", e)
+        }
+        return withTimeout(FALLBACK_TIMEOUT_MS) { block(fallback) }
     }
 
     fun streamReply(
@@ -308,12 +419,47 @@ class RoboticsAiRepository {
             text(prompt)
         }
 
-        withTimeout(TIMEOUT_MS) {
-            chatModel.generateContentStream(inputContent).collect { chunk ->
-                val part = chunk.text.orEmpty()
-                if (part.isNotEmpty()) {
-                    emit(part)
+        var emittedAnyFromPrimary = false
+        try {
+            withTimeout(PRIMARY_TIMEOUT_MS) {
+                primaryChatModel.generateContentStream(inputContent).collect { chunk ->
+                    val part = chunk.text.orEmpty()
+                    if (part.isNotEmpty()) {
+                        emittedAnyFromPrimary = true
+                        emit(part)
+                    }
                 }
+            }
+        } catch (e: TimeoutCancellationException) {
+            currentCoroutineContext().ensureActive()
+            if (emittedAnyFromPrimary) throw e
+            Log.w(TAG, "Primary stream timed out; falling back to $FALLBACK_MODEL_NAME", e)
+            withTimeout(FALLBACK_TIMEOUT_MS) {
+                emitAll(
+                    flow {
+                        fallbackChatModel.generateContentStream(inputContent).collect { chunk ->
+                            val part = chunk.text.orEmpty()
+                            if (part.isNotEmpty()) emit(part)
+                        }
+                    }
+                )
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (emittedAnyFromPrimary || !isTransientAiFailure(e)) {
+                throw e
+            }
+            Log.w(TAG, "Primary stream failed transiently; falling back to $FALLBACK_MODEL_NAME", e)
+            withTimeout(FALLBACK_TIMEOUT_MS) {
+                emitAll(
+                    flow {
+                        fallbackChatModel.generateContentStream(inputContent).collect { chunk ->
+                            val part = chunk.text.orEmpty()
+                            if (part.isNotEmpty()) emit(part)
+                        }
+                    }
+                )
             }
         }
     }
@@ -343,10 +489,19 @@ class RoboticsAiRepository {
             text(prompt)
         }
 
-        val response = withTimeout(TIMEOUT_MS) {
-            draftModel.generateContent(inputContent)
+        val jsonText = runWithFallback(primaryDraftModel, fallbackDraftModel) { model ->
+            val sb = StringBuilder()
+            model.generateContentStream(inputContent).collect { chunk ->
+                val part = chunk.text
+                if (!part.isNullOrEmpty()) {
+                    sb.append(part)
+                }
+            }
+            sb.toString().trim()
         }
-        val jsonText = response.text ?: throw IllegalStateException("Yapay zekâ boş taslak yanıtı döndürdü.")
+        if (jsonText.isBlank()) {
+            throw IllegalStateException("Yapay zekâ boş taslak yanıtı döndürdü.")
+        }
         return parseAiDraftJson(jsonText)
     }
 }

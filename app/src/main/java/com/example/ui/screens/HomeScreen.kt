@@ -1,9 +1,7 @@
 package com.example.ui.screens
 
-import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,46 +13,45 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Assignment
-import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AddCircleOutline
+import androidx.compose.material.icons.filled.AdminPanelSettings
+import androidx.compose.material.icons.filled.Analytics
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.ChatBubble
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.ElectricBolt
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.Lightbulb
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.PrecisionManufacturing
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.QuestionAnswer
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Security
-import androidx.compose.material3.AlertDialog
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -62,6 +59,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -73,26 +71,25 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.material.icons.filled.Analytics
-import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.CalendarMonth
-import androidx.compose.material.icons.filled.Inventory2
-import androidx.compose.material.icons.filled.PrecisionManufacturing
 import com.example.data.BlackseaRepository
 import com.example.data.WorkspaceRepository
 import com.example.model.ChatRoom
 import com.example.model.PLATFORM_MAIN_TEAM_ID
 import com.example.model.TeamInfo
-import com.example.model.TeamTask
+import com.example.model.TeamMembership
 import com.example.model.TeamTaskStatus
 import com.example.model.TeamType
 import com.example.model.UserProfile
 import com.example.ui.components.DynamicTeamBanner
 import com.example.ui.components.TeamBadge
+import com.example.ui.components.TeamDiscoveryDialogsHost
 import com.example.ui.components.UserRolesRow
+import com.example.ui.components.buildCategorizedTeamsState
+import com.example.ui.components.filterDiscoverableTeams
+import com.example.ui.components.teamDiscoveryListItems
 import com.example.ui.theme.blackseaColors
 import com.example.util.sanitizeUserErrorMessage
-import kotlinx.coroutines.CancellationException
+import android.widget.Toast
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 
@@ -101,18 +98,47 @@ import kotlinx.coroutines.launch
 fun HomeScreen(
     repository: BlackseaRepository,
     currentUserProfile: UserProfile?,
-    activeTeam: TeamInfo = TeamInfo.mainBlackseaTeam(),
+    activeTeam: TeamInfo? = TeamInfo.mainBlackseaTeam(),
     workspaceRepo: WorkspaceRepository? = null,
-    onNavigateToRoom: (String) -> Unit,
-    onNavigateToIdeas: () -> Unit,
-    onNavigateToFiles: () -> Unit,
+    currentUserId: String = "",
+    approvedTeams: List<TeamInfo> = emptyList(),
+    myKnownTeams: List<TeamInfo> = emptyList(),
+    myMemberships: List<TeamMembership> = emptyList(),
+    myTeamApplications: List<TeamInfo> = emptyList(),
+    watchedTeamIds: Set<String> = emptySet(),
+    isPlatformAdmin: Boolean = false,
+    onSelectTeam: (String) -> Unit = {},
+    onNavigateToPlatformAdmin: () -> Unit = {},
+    onNavigateToRoom: (String) -> Unit = {},
+    onNavigateToIdeas: () -> Unit = {},
+    onNavigateToFiles: () -> Unit = {},
     onNavigateToAdmin: () -> Unit = {},
     onNavigateToWorkspace: (String) -> Unit = {},
     onSwitchTeam: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
+    val ext = MaterialTheme.blackseaColors
+
+    if (activeTeam == null) {
+        TeamlessHomeScreen(
+            repository = repository,
+            currentUserId = currentUserId.ifBlank {
+                currentUserProfile?.userId?.ifBlank { currentUserProfile.id }.orEmpty()
+            },
+            currentUserProfile = currentUserProfile,
+            approvedTeams = approvedTeams,
+            myKnownTeams = myKnownTeams,
+            myMemberships = myMemberships,
+            myTeamApplications = myTeamApplications,
+            watchedTeamIds = watchedTeamIds,
+            isPlatformAdmin = isPlatformAdmin,
+            onSelectTeam = onSelectTeam,
+            onNavigateToPlatformAdmin = onNavigateToPlatformAdmin,
+            modifier = modifier
+        )
+        return
+    }
+
     val activeTeamId = activeTeam.id.ifBlank { PLATFORM_MAIN_TEAM_ID }
 
     val announcements by remember(activeTeamId) {
@@ -153,17 +179,18 @@ fun HomeScreen(
         workspaceRepo?.observeInventoryItems(activeTeamId) ?: flowOf(emptyList())
     }.collectAsState(initial = emptyList())
 
-    val ext = MaterialTheme.blackseaColors
-    val isAdmin = currentUserProfile?.isManagerAccount() == true
+    val isAdmin = currentUserProfile?.isManagerAccount() == true || isPlatformAdmin
     val currentUid = currentUserProfile?.userId?.ifBlank { currentUserProfile.id }.orEmpty()
-
-    var showAddTaskDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(activeTeamId, teamMembershipsState, approvedMembers.size, activeTeam.memberCount, currentUid) {
         if (teamMembershipsState != null && currentUid.isNotBlank() && activeTeam.memberCount != approvedMembers.size.toLong()) {
             repository.syncTeamMemberCountIfDrifted(activeTeamId, approvedMembers.size.toLong())
         }
     }
+
+    val openTasks = remember(tasks) { tasks.filter { !TeamTaskStatus.isTerminal(it.status) } }
+    val completedTaskCount = remember(tasks) { tasks.count { TeamTaskStatus.isTerminal(it.status) } }
+    val overdueTaskCount = remember(tasks) { tasks.count { it.isOverdue() } }
 
     LazyColumn(
         modifier = modifier
@@ -217,10 +244,11 @@ fun HomeScreen(
                             border = BorderStroke(1.dp, ext.adminRedSolid.copy(alpha = 0.25f)),
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .heightIn(min = 48.dp)
                                 .clickable { onNavigateToAdmin() }
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
@@ -235,7 +263,7 @@ fun HomeScreen(
                                         modifier = Modifier.size(16.dp)
                                     )
                                     Text(
-                                        text = "${activeTeam.name} ${if (currentUserProfile?.isPlatformManagerAccount() == true) "Yönetici Paneli" else "Yetkili Öğretmen Paneli"}",
+                                        text = "${activeTeam.name} ${if (isPlatformAdmin || currentUserProfile?.isPlatformManagerAccount() == true) "Yönetici Paneli" else "Yetkili Öğretmen Paneli"}",
                                         fontSize = 12.sp,
                                         fontWeight = FontWeight.Bold,
                                         color = ext.adminRedText
@@ -288,7 +316,7 @@ fun HomeScreen(
 
         // Atölye Modülleri Quick Access Grid (Team Scoped)
         item {
-            val openTaskCount = remember(tasks) { tasks.count { !TeamTaskStatus.isTerminal(it.status) } }
+            val openTaskCount = openTasks.size
             val upcomingCalCount = remember(calendarEvents, competitions) {
                 val now = System.currentTimeMillis()
                 calendarEvents.count { it.isUpcoming(now) } + competitions.count { (it.daysUntilCompetition(now) ?: -1L) >= 0L }
@@ -378,126 +406,136 @@ fun HomeScreen(
             }
         }
 
-        // Team Tasks Section ("Görevler")
+        // Deduplicated Compact Task Summary Card -> Single source of truth in WorkspaceHub("tasks")
         item {
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("home_tasks_summary_card"),
+                shape = RoundedCornerShape(16.dp),
+                border = BorderStroke(1.dp, ext.cardBorder),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.Assignment,
+                                contentDescription = null,
+                                tint = ext.accentBlue,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Text(
+                                text = "Aktif Takım Görevleri Özeti",
+                                fontSize = 15.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        TaskSummaryPill(
+                            label = "${openTasks.size} Açık",
+                            fg = ext.accentBlue,
+                            bg = ext.accentBlueContainer
+                        )
+                        TaskSummaryPill(
+                            label = "$completedTaskCount Tamamlandı",
+                            fg = ext.emeraldText,
+                            bg = ext.emeraldSolid.copy(alpha = 0.14f)
+                        )
+                        if (overdueTaskCount > 0) {
+                            TaskSummaryPill(
+                                label = "$overdueTaskCount Gecikmiş",
+                                fg = ext.dangerText,
+                                bg = ext.dangerContainer
+                            )
+                        }
+                    }
+
+                    if (openTasks.isEmpty()) {
+                        Text(
+                            text = "${activeTeam.name} için şu anda açık görev bulunmuyor. Atölye > Görevler üzerinden yeni görev oluşturabilirsiniz.",
+                            fontSize = 12.sp,
+                            color = ext.textSecondary,
+                            lineHeight = 18.sp
+                        )
+                    } else {
+                        HorizontalDivider(color = ext.cardBorder)
+                        openTasks.take(2).forEach { task ->
+                            val isOverdue = task.isOverdue()
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (isOverdue) Icons.Default.Warning else Icons.Default.Schedule,
+                                    contentDescription = null,
+                                    tint = if (isOverdue) ext.dangerText else ext.amberText,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = task.title,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    val meta = listOfNotNull(
+                                        task.subTeam.takeIf { it.isNotBlank() },
+                                        task.assignedToName.takeIf { it.isNotBlank() },
+                                        task.dueDateText.takeIf { it.isNotBlank() }
+                                    ).joinToString(" • ")
+                                    if (meta.isNotBlank()) {
+                                        Text(
+                                            text = meta,
+                                            fontSize = 11.sp,
+                                            color = ext.textMuted,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Button(
+                        onClick = { onNavigateToWorkspace("tasks") },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("home_open_tasks_button"),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = ext.accentBlueSolid,
+                            contentColor = Color.White
+                        )
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.Assignment,
                             contentDescription = null,
-                            tint = ext.accentBlue,
-                            modifier = Modifier.size(20.dp)
+                            modifier = Modifier.size(18.dp)
                         )
-                        Text(
-                            text = "Takım Görevleri (${tasks.size})",
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onBackground
-                        )
-                    }
-
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        TextButton(
-                            onClick = { onNavigateToWorkspace("tasks") },
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
-                        ) {
-                            Text("Tümünü Yönet", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = ext.accentBlue)
-                        }
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = ext.accentBlueContainer,
-                            modifier = Modifier
-                                .clickable { showAddTaskDialog = true }
-                                .testTag("add_task_button")
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Add,
-                                    contentDescription = "Görev Ekle",
-                                    tint = ext.accentBlue,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Text(
-                                    text = "Görev Ekle",
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = ext.accentBlue
-                                )
-                            }
-                        }
-                    }
-                }
-
-                if (tasks.isEmpty()) {
-                    Card(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, ext.cardBorder),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-                    ) {
-                        Text(
-                            text = "${activeTeam.name} için henüz görev oluşturulmadı. Ekip arkadaşlarınla iş bölümü yapmak için 'Görev Ekle' butonunu kullanabilirsin.",
-                            fontSize = 12.sp,
-                            color = ext.textSecondary,
-                            lineHeight = 18.sp,
-                            modifier = Modifier.padding(14.dp)
-                        )
-                    }
-                } else {
-                    tasks.forEach { task ->
-                        TeamTaskCard(
-                            task = task,
-                            canDelete = isAdmin || (currentUid.isNotBlank() && task.createdById == currentUid),
-                            onCycleStatus = {
-                                val next = when (TeamTaskStatus.normalize(task.status)) {
-                                    TeamTaskStatus.TODO -> TeamTaskStatus.IN_PROGRESS
-                                    TeamTaskStatus.IN_PROGRESS -> TeamTaskStatus.DONE
-                                    else -> TeamTaskStatus.TODO
-                                }
-                                scope.launch {
-                                    val res = repository.updateTeamTaskStatus(activeTeamId, task.id, next)
-                                    if (res.isFailure) {
-                                        Toast.makeText(
-                                            context,
-                                            sanitizeUserErrorMessage(res.exceptionOrNull()),
-                                            Toast.LENGTH_SHORT
-                                        ).show()
-                                    }
-                                }
-                            },
-                            onDelete = {
-                                scope.launch {
-                                    val res = repository.deleteTeamTask(activeTeamId, task.id)
-                                    if (res.isSuccess) {
-                                        Toast.makeText(context, "Görev silindi.", Toast.LENGTH_SHORT).show()
-                                    } else {
-                                        Toast.makeText(
-                                            context,
-                                            sanitizeUserErrorMessage(res.exceptionOrNull()),
-                                            Toast.LENGTH_SHORT
-                                        ).show()
-                                    }
-                                }
-                            }
-                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Görevleri Aç", fontWeight = FontWeight.Bold, fontSize = 14.sp)
                     }
                 }
             }
@@ -730,355 +768,212 @@ fun HomeScreen(
             }
         }
     }
+}
 
-    if (showAddTaskDialog) {
-        AddTeamTaskDialog(
-            members = approvedMembers,
-            onDismiss = { showAddTaskDialog = false },
-            onSave = { title, description, subTeam, priority, dueDateText, assignedToId, assignedToName ->
-                scope.launch {
-                    try {
-                        val res = repository.addTeamTask(
-                            teamId = activeTeamId,
-                            title = title,
-                            description = description,
-                            subTeam = subTeam,
-                            assignedToId = assignedToId,
-                            assignedToName = assignedToName,
-                            createdByName = currentUserProfile?.getFullName() ?: "Takım Üyesi",
-                            priority = priority,
-                            dueDateText = dueDateText,
-                            teamName = activeTeam.name
+@Composable
+private fun TeamlessHomeScreen(
+    repository: BlackseaRepository,
+    currentUserId: String,
+    currentUserProfile: UserProfile?,
+    approvedTeams: List<TeamInfo>,
+    myKnownTeams: List<TeamInfo>,
+    myMemberships: List<TeamMembership>,
+    myTeamApplications: List<TeamInfo>,
+    watchedTeamIds: Set<String>,
+    isPlatformAdmin: Boolean,
+    onSelectTeam: (String) -> Unit,
+    onNavigateToPlatformAdmin: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val ext = MaterialTheme.blackseaColors
+    val scope = rememberCoroutineScope()
+
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    var selectedSchoolFilter by rememberSaveable { mutableStateOf("Tümü") }
+    var joinTargetTeam by remember { mutableStateOf<TeamInfo?>(null) }
+    var appealTargetPair by remember { mutableStateOf<Pair<TeamInfo, TeamMembership>?>(null) }
+    var showCreateTeamOverlay by rememberSaveable { mutableStateOf(false) }
+    var showCreateTeamSuccessDialog by rememberSaveable { mutableStateOf(false) }
+    var watchUpdatingTeamIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+
+    val categorized = remember(approvedTeams, myKnownTeams, myMemberships) {
+        buildCategorizedTeamsState(approvedTeams, myKnownTeams, myMemberships)
+    }
+    val discoverableTeams = remember(categorized.allDiscoverableBase, searchQuery, selectedSchoolFilter) {
+        filterDiscoverableTeams(categorized.allDiscoverableBase, searchQuery, selectedSchoolFilter)
+    }
+
+    LazyColumn(
+        modifier = modifier
+            .fillMaxSize()
+            .testTag("home_screen"),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        item {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(18.dp),
+                border = BorderStroke(1.dp, ext.cardBorder),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+            ) {
+                Column(
+                    modifier = Modifier.padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = "Hoş Geldin, ${currentUserProfile?.getFullName()?.ifBlank { "Kullanıcı" } ?: "Kullanıcı"}",
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Black,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = "Henüz aktif bir takım çalışma alanınız seçili değil. Aşağıdan mevcut robotik takımlarına katılma başvurusu yapabilir veya kendi ekibinizi kurabilirsiniz.",
+                        fontSize = 13.sp,
+                        color = ext.textSecondary,
+                        lineHeight = 19.sp
+                    )
+                    Button(
+                        onClick = { showCreateTeamOverlay = true },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("home_create_team_button"),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = ext.accentBlueSolid,
+                            contentColor = Color.White
                         )
+                    ) {
+                        Icon(imageVector = Icons.Default.AddCircleOutline, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Kendi Ekibini Oluştur", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                    }
+
+                    if (isPlatformAdmin) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = ext.adminRedSolid.copy(alpha = 0.12f),
+                            border = BorderStroke(1.dp, ext.adminRedSolid.copy(alpha = 0.35f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .clickable { onNavigateToPlatformAdmin() }
+                                .testTag("home_platform_admin_button")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.AdminPanelSettings,
+                                        contentDescription = null,
+                                        tint = ext.adminRedText,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Text(
+                                        text = "Uygulama Geliştirici Yönetimi",
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = ext.adminRedText
+                                    )
+                                }
+                                Text("Aç >", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = ext.adminRedText)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        teamDiscoveryListItems(
+            activeTeamId = null,
+            myActiveTeams = categorized.myActiveTeams,
+            mySuspendedTeams = categorized.mySuspendedTeams,
+            myTeamApplications = myTeamApplications,
+            discoverableTeams = discoverableTeams,
+            availableSchools = categorized.availableSchools,
+            membershipByTeamId = categorized.membershipByTeamId,
+            watchedTeamIds = watchedTeamIds,
+            watchUpdatingTeamIds = watchUpdatingTeamIds,
+            searchQuery = searchQuery,
+            selectedSchoolFilter = selectedSchoolFilter,
+            onSearchQueryChange = { searchQuery = it },
+            onSchoolFilterChange = { selectedSchoolFilter = it },
+            onEnterTeam = onSelectTeam,
+            onAppealClick = { team, mem -> appealTargetPair = team to mem },
+            onApplyClick = { team -> joinTargetTeam = team },
+            onToggleWatchClick = { team ->
+                if (!watchUpdatingTeamIds.contains(team.id)) {
+                    val nextWatch = !watchedTeamIds.contains(team.id)
+                    watchUpdatingTeamIds = watchUpdatingTeamIds + team.id
+                    scope.launch {
+                        val res = repository.setTeamReopenWatch(team, nextWatch)
+                        watchUpdatingTeamIds = watchUpdatingTeamIds - team.id
                         if (res.isSuccess) {
-                            showAddTaskDialog = false
-                            Toast.makeText(context, "Görev takıma eklendi!", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(
+                                context,
+                                if (nextWatch) {
+                                    "${team.name} çalışma alanı açıldığında size bildirim gönderilecek."
+                                } else {
+                                    "${team.name} için açılış bildirimi takibi iptal edildi."
+                                },
+                                Toast.LENGTH_LONG
+                            ).show()
                         } else {
                             Toast.makeText(
                                 context,
-                                sanitizeUserErrorMessage(res.exceptionOrNull()),
-                                Toast.LENGTH_SHORT
+                                sanitizeUserErrorMessage(res.exceptionOrNull(), "İşlem tamamlanamadı."),
+                                Toast.LENGTH_LONG
                             ).show()
                         }
-                    } catch (ce: CancellationException) {
-                        throw ce
-                    } catch (e: Exception) {
-                        Toast.makeText(context, sanitizeUserErrorMessage(e), Toast.LENGTH_SHORT).show()
                     }
                 }
             }
         )
     }
+
+    TeamDiscoveryDialogsHost(
+        currentUserId = currentUserId,
+        currentUserProfile = currentUserProfile,
+        repository = repository,
+        membershipByTeamId = categorized.membershipByTeamId,
+        joinTargetTeam = joinTargetTeam,
+        onDismissJoin = { joinTargetTeam = null },
+        appealTargetPair = appealTargetPair,
+        onDismissAppeal = { appealTargetPair = null },
+        showCreateTeamOverlay = showCreateTeamOverlay,
+        onDismissCreateTeam = { showCreateTeamOverlay = false },
+        onTeamCreatedSuccess = {
+            showCreateTeamOverlay = false
+            showCreateTeamSuccessDialog = true
+        },
+        showCreateTeamSuccessDialog = showCreateTeamSuccessDialog,
+        onDismissCreateTeamSuccess = { showCreateTeamSuccessDialog = false }
+    )
 }
 
 @Composable
-private fun TeamTaskCard(
-    task: TeamTask,
-    canDelete: Boolean,
-    onCycleStatus: () -> Unit,
-    onDelete: () -> Unit
+private fun TaskSummaryPill(
+    label: String,
+    fg: Color,
+    bg: Color
 ) {
-    val ext = MaterialTheme.blackseaColors
-    val normalizedStatus = TeamTaskStatus.normalize(task.status)
-    val (statusColor, statusBg) = when (normalizedStatus) {
-        TeamTaskStatus.DONE -> Pair(ext.emeraldText, ext.emeraldSolid.copy(alpha = 0.14f))
-        TeamTaskStatus.IN_PROGRESS -> Pair(ext.amberText, ext.amberText.copy(alpha = 0.16f))
-        else -> Pair(ext.accentBlue, ext.accentBlueContainer)
+    Surface(shape = RoundedCornerShape(8.dp), color = bg) {
+        Text(
+            text = label,
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.Bold,
+            color = fg,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+        )
     }
-    val priorityColor = when (task.priority) {
-        "Yüksek" -> ext.dangerText
-        "Düşük" -> ext.emeraldText
-        else -> ext.amberText
-    }
-
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(12.dp),
-        border = BorderStroke(1.dp, ext.cardBorder),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-    ) {
-        Column(
-            modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = statusBg,
-                    modifier = Modifier
-                        .clickable { onCycleStatus() }
-                        .testTag("task_status_chip_${task.id}")
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Icon(
-                            imageVector = if (normalizedStatus == TeamTaskStatus.DONE) Icons.Default.CheckCircle else Icons.Default.Schedule,
-                            contentDescription = "Durum Değiştir",
-                            tint = statusColor,
-                            modifier = Modifier.size(13.dp)
-                        )
-                        Text(
-                            text = TeamTaskStatus.displayName(normalizedStatus),
-                            color = statusColor,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                }
-
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Surface(
-                        shape = RoundedCornerShape(6.dp),
-                        color = priorityColor.copy(alpha = 0.14f)
-                    ) {
-                        Text(
-                            text = "${task.priority} Öncelik",
-                            color = priorityColor,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
-                        )
-                    }
-                    if (canDelete) {
-                        IconButton(
-                            onClick = onDelete,
-                            modifier = Modifier.size(28.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Delete,
-                                contentDescription = "Görevi Sil",
-                                tint = ext.dangerText,
-                                modifier = Modifier.size(16.dp)
-                            )
-                        }
-                    }
-                }
-            }
-
-            Text(
-                text = task.title,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-
-            if (task.description.isNotBlank()) {
-                Text(
-                    text = task.description,
-                    fontSize = 12.sp,
-                    color = ext.textSecondary,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    TeamBadge(teamName = task.subTeam.ifBlank { TeamType.GENERAL.displayName })
-                    if (task.assignedToName.isNotBlank()) {
-                        Text(
-                            text = "• ${task.assignedToName}",
-                            fontSize = 11.sp,
-                            color = ext.textSecondary,
-                            fontWeight = FontWeight.Medium
-                        )
-                    }
-                }
-
-                if (task.dueDateText.isNotBlank()) {
-                    Text(
-                        text = task.dueDateText,
-                        fontSize = 11.sp,
-                        color = ext.textMuted,
-                        fontWeight = FontWeight.Medium
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun AddTeamTaskDialog(
-    members: List<com.example.model.TeamMembership>,
-    onDismiss: () -> Unit,
-    onSave: (
-        title: String,
-        description: String,
-        subTeam: String,
-        priority: String,
-        dueDateText: String,
-        assignedToId: String,
-        assignedToName: String
-    ) -> Unit
-) {
-    val ext = MaterialTheme.blackseaColors
-    var title by remember { mutableStateOf("") }
-    var description by remember { mutableStateOf("") }
-    var selectedSubTeam by remember { mutableStateOf(TeamType.GENERAL.displayName) }
-    var selectedPriority by remember { mutableStateOf("Orta") }
-    var dueDateText by remember { mutableStateOf("") }
-    var selectedAssigneeId by remember { mutableStateOf("") }
-    var selectedAssigneeName by remember { mutableStateOf("") }
-    var isSaving by remember { mutableStateOf(false) }
-
-    val subTeams = listOf(
-        TeamType.GENERAL.displayName,
-        TeamType.SOFTWARE.displayName,
-        TeamType.MECHANIC.displayName,
-        TeamType.PR.displayName,
-        TeamType.MANAGEMENT.displayName
-    )
-    val priorities = listOf("Düşük", "Orta", "Yüksek")
-
-    AlertDialog(
-        onDismissRequest = { if (!isSaving) onDismiss() },
-        title = {
-            Text("Yeni Takım Görevi", fontWeight = FontWeight.Bold, fontSize = 17.sp)
-        },
-        text = {
-            Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                OutlinedTextField(
-                    value = title,
-                    onValueChange = { title = it },
-                    label = { Text("Görev Başlığı *") },
-                    placeholder = { Text("Örn: Swerve Drive PID Kalibrasyonu") },
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(10.dp),
-                    singleLine = true
-                )
-
-                OutlinedTextField(
-                    value = description,
-                    onValueChange = { description = it },
-                    label = { Text("Açıklama") },
-                    placeholder = { Text("Görev detaylarını yazın...") },
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(10.dp),
-                    minLines = 2,
-                    maxLines = 4
-                )
-
-                Text("İlgili Alt Ekip", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = ext.textSecondary)
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    subTeams.forEach { st ->
-                        FilterChip(
-                            selected = selectedSubTeam == st,
-                            onClick = { selectedSubTeam = st },
-                            label = { Text(st, fontSize = 11.sp) },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = ext.accentBlueContainer,
-                                selectedLabelColor = ext.accentBlue
-                            )
-                        )
-                    }
-                }
-
-                Text("Öncelik", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = ext.textSecondary)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    priorities.forEach { prio ->
-                        FilterChip(
-                            selected = selectedPriority == prio,
-                            onClick = { selectedPriority = prio },
-                            label = { Text(prio, fontSize = 11.sp) }
-                        )
-                    }
-                }
-
-                if (members.isNotEmpty()) {
-                    Text("Sorumlu Üye (İsteğe Bağlı)", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = ext.textSecondary)
-                    Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        FilterChip(
-                            selected = selectedAssigneeId.isBlank(),
-                            onClick = {
-                                selectedAssigneeId = ""
-                                selectedAssigneeName = ""
-                            },
-                            label = { Text("Atanmadı", fontSize = 11.sp) }
-                        )
-                        members.forEach { mem ->
-                            val name = mem.userName.ifBlank { mem.userEmail.substringBefore("@") }
-                            FilterChip(
-                                selected = selectedAssigneeId == mem.userId,
-                                onClick = {
-                                    selectedAssigneeId = mem.userId
-                                    selectedAssigneeName = name
-                                },
-                                label = { Text(name, fontSize = 11.sp) }
-                            )
-                        }
-                    }
-                }
-
-                OutlinedTextField(
-                    value = dueDateText,
-                    onValueChange = { dueDateText = it },
-                    label = { Text("Hedef Zaman (İsteğe Bağlı)") },
-                    placeholder = { Text("Örn: 18 Mayıs • 17:00") },
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(10.dp),
-                    singleLine = true
-                )
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = {
-                    if (title.trim().length >= 2) {
-                        isSaving = true
-                        onSave(
-                            title.trim(),
-                            description.trim(),
-                            selectedSubTeam,
-                            selectedPriority,
-                            dueDateText.trim(),
-                            selectedAssigneeId,
-                            selectedAssigneeName
-                        )
-                    }
-                },
-                enabled = !isSaving && title.trim().length >= 2,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = ext.accentBlueSolid,
-                    contentColor = Color.White
-                )
-            ) {
-                if (isSaving) {
-                    CircularProgressIndicator(modifier = Modifier.size(16.dp), color = Color.White, strokeWidth = 2.dp)
-                } else {
-                    Text("Görevi Ekle", fontWeight = FontWeight.Bold)
-                }
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss, enabled = !isSaving) {
-                Text("İptal")
-            }
-        }
-    )
 }
 
 @Composable

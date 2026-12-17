@@ -35,6 +35,7 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.NoteAdd
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
@@ -88,6 +89,7 @@ import com.example.model.TeamCompetition
 import com.example.model.TeamInfo
 import com.example.model.TeamTask
 import com.example.model.UserProfile
+import com.example.ui.components.AiReportDialog
 import com.example.ui.theme.blackseaColors
 import com.example.util.sanitizeUserErrorMessage
 import kotlinx.coroutines.CancellationException
@@ -124,6 +126,8 @@ fun AiAssistantScreen(
 
     var inputText by remember { mutableStateOf("") }
     var draftMode by remember { mutableStateOf(false) }
+    var reportTargetMessage by remember { mutableStateOf<AiChatMessage?>(null) }
+    var isSubmittingReport by remember { mutableStateOf(false) }
 
     val imagePickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -299,6 +303,7 @@ fun AiAssistantScreen(
             items(items = messages, key = { it.id }) { msg ->
                 AiMessageBubble(
                     message = msg,
+                    onReportMessage = { reportTargetMessage = msg },
                     onConfirmDraft = { draft ->
                         aiViewModel.applyConfirmedDraft(
                             messageId = msg.id,
@@ -513,11 +518,47 @@ fun AiAssistantScreen(
             }
         }
     }
+
+    reportTargetMessage?.let { targetMsg ->
+        val precedingPrompt = remember(targetMsg.id, messages) {
+            val idx = messages.indexOfFirst { it.id == targetMsg.id }
+            if (idx > 0) messages.take(idx).lastOrNull { it.isUser }?.text.orEmpty() else ""
+        }
+        AiReportDialog(
+            promptPreview = precedingPrompt,
+            responsePreview = targetMsg.text,
+            isSubmitting = isSubmittingReport,
+            onSubmit = { reason ->
+                isSubmittingReport = true
+                scope.launch {
+                    val res = workspaceRepo.baseRepo.submitAiResponseReport(
+                        teamId = teamId,
+                        reason = reason,
+                        promptPreview = precedingPrompt,
+                        responsePreview = targetMsg.text
+                    )
+                    isSubmittingReport = false
+                    if (res.isSuccess) {
+                        reportTargetMessage = null
+                        Toast.makeText(context, "AI yanıtı moderasyon ekibine bildirildi.", Toast.LENGTH_SHORT).show()
+                    } else {
+                        Toast.makeText(
+                            context,
+                            sanitizeUserErrorMessage(res.exceptionOrNull(), "Bildirim gönderilemedi."),
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                }
+            },
+            onDismiss = { if (!isSubmittingReport) reportTargetMessage = null }
+        )
+    }
 }
 
 @Composable
 private fun AiMessageBubble(
     message: AiChatMessage,
+    onReportMessage: () -> Unit = {},
     onConfirmDraft: (com.example.model.AiDraftAction) -> Unit
 ) {
     val ext = MaterialTheme.blackseaColors
@@ -535,7 +576,30 @@ private fun AiMessageBubble(
         ) {
             Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (!message.isUser) {
-                    Text("Yapay Zekâ Çıktısı • Doğrulayarak Kullanın", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = ext.accentBlue)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Yapay Zekâ Çıktısı • Doğrulayarak Kullanın",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = ext.accentBlue,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(
+                            onClick = onReportMessage,
+                            modifier = Modifier.testTag("report_ai_reply_${message.id}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Flag,
+                                contentDescription = "AI Yanıtını Bildir",
+                                tint = ext.textMuted,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
                 }
                 if (message.imageBitmap != null) {
                     Image(
