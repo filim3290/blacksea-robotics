@@ -125,34 +125,181 @@ service cloud.firestore {
            get(/databases/$(database)/documents/teams/$(teamId)).data.status == 'approved');
     }
 
-    function isValidTeamDoc(data) {
-      return data.name is string && data.name.size() >= 2 && data.name.size() <= 80 &&
-        data.shortCode is string && data.shortCode.size() >= 2 && data.shortCode.size() <= 12 &&
-        data.competition is string && data.competition.size() >= 2 && data.competition.size() <= 100 &&
-        data.schoolName is string && data.schoolName.size() >= 2 && data.schoolName.size() <= 100 &&
-        data.city is string && data.city.size() >= 2 && data.city.size() <= 60 &&
-        data.description is string && data.description.size() >= 5 && data.description.size() <= 500 &&
-        data.managerName is string && data.managerName.size() >= 2 && data.managerName.size() <= 80 &&
-        data.managerContact is string && data.managerContact.size() >= 3 && data.managerContact.size() <= 120 &&
-        data.founderId is string && data.founderId.size() > 0 && data.founderId.size() <= 128 &&
-        data.founderEmail is string && data.founderEmail.size() <= 150 &&
-        data.status in ['pending', 'approved', 'suspended', 'under_review', 'rejected'] &&
-        data.isMainTeam is bool &&
-        (!('motto' in data) || (data.motto is string && data.motto.size() <= 120)) &&
-        (!('logoKey' in data) || (data.logoKey is string && data.logoKey.size() <= 40)) &&
-        (!('logoUrl' in data) || (data.logoUrl is string && data.logoUrl.size() <= 180000)) &&
-        (!('accentColorHex' in data) || (data.accentColorHex is string && data.accentColorHex.size() <= 12)) &&
-        (!('memberCount' in data) || (data.memberCount is int && data.memberCount >= 0)) &&
-        (!('rejectionReason' in data) || (data.rejectionReason is string && data.rejectionReason.size() <= 500)) &&
-        (!('moderationReason' in data) || (data.moderationReason is string && data.moderationReason.size() <= 500)) &&
-        (!('reviewedBy' in data) || (data.reviewedBy is string && data.reviewedBy.size() <= 128)) &&
-        (!('appealText' in data) || (data.appealText is string && data.appealText.size() <= 1000)) &&
-        (!('appealStatus' in data) || (data.appealStatus is string && data.appealStatus in ['', 'pending', 'reviewed', 'rejected'])) &&
-        (!('appealByUserId' in data) || (data.appealByUserId is string && data.appealByUserId.size() <= 128)) &&
-        (!('appealByName' in data) || (data.appealByName is string && data.appealByName.size() <= 120)) &&
-        (!('appealSubmittedAt' in data) || (data.appealSubmittedAt is timestamp && data.appealSubmittedAt <= request.time)) &&
-        (!('createdAt' in data) || (data.createdAt is timestamp && data.createdAt <= request.time)) &&
-        (!('updatedAt' in data) || (data.updatedAt is timestamp && data.updatedAt <= request.time));
+    function isStrLen(v, minLen, maxLen) {
+      return v is string && v.size() >= minLen && v.size() <= maxLen;
+    }
+
+    function isOptStr(d, k, maxLen) {
+      return !(k in d) || (d[k] is string && d[k].size() <= maxLen);
+    }
+
+    function isOptTs(d, k) {
+      return !(k in d) || (d[k] is timestamp && d[k] <= request.time);
+    }
+
+    function isOptIntMin(d, k, minVal) {
+      return !(k in d) || (d[k] is int && d[k] >= minVal);
+    }
+
+    function isOptBool(d, k) {
+      return !(k in d) || d[k] is bool;
+    }
+
+    function isValidTeamDoc(d) {
+      return isStrLen(d.name, 2, 80) &&
+        isStrLen(d.shortCode, 2, 12) &&
+        isStrLen(d.competition, 2, 100) &&
+        isStrLen(d.schoolName, 2, 100) &&
+        isStrLen(d.city, 2, 60) &&
+        isStrLen(d.description, 5, 500) &&
+        isStrLen(d.managerName, 2, 80) &&
+        isStrLen(d.managerContact, 3, 120) &&
+        isStrLen(d.founderId, 1, 128) &&
+        d.founderEmail is string && d.founderEmail.size() <= 150 &&
+        d.status in ['pending', 'approved', 'suspended', 'under_review', 'rejected'] &&
+        d.isMainTeam is bool &&
+        isOptStr(d, 'motto', 120) &&
+        isOptStr(d, 'logoKey', 40) &&
+        isOptStr(d, 'logoUrl', 180000) &&
+        isOptStr(d, 'accentColorHex', 12) &&
+        isOptIntMin(d, 'memberCount', 0) &&
+        isOptStr(d, 'rejectionReason', 500) &&
+        isOptStr(d, 'moderationReason', 500) &&
+        isOptStr(d, 'reviewedBy', 128) &&
+        isOptStr(d, 'appealText', 1000) &&
+        (!('appealStatus' in d) || d.appealStatus in ['', 'pending', 'reviewed', 'rejected']) &&
+        isOptStr(d, 'appealByUserId', 128) &&
+        isOptStr(d, 'appealByName', 120) &&
+        isOptTs(d, 'appealSubmittedAt') &&
+        isOptTs(d, 'createdAt') &&
+        isOptTs(d, 'updatedAt');
+    }
+
+    function isValidTeamProfilePatch(d) {
+      return isStrLen(d.name, 2, 80) &&
+        isStrLen(d.shortCode, 2, 12) &&
+        isStrLen(d.competition, 2, 100) &&
+        isStrLen(d.schoolName, 2, 100) &&
+        isStrLen(d.city, 2, 60) &&
+        isStrLen(d.description, 5, 500) &&
+        isStrLen(d.managerName, 2, 80) &&
+        isStrLen(d.managerContact, 3, 120) &&
+        isOptStr(d, 'motto', 120) &&
+        isOptStr(d, 'logoKey', 40) &&
+        isOptStr(d, 'logoUrl', 180000) &&
+        isOptStr(d, 'accentColorHex', 12) &&
+        isOptIntMin(d, 'memberCount', 0) &&
+        isOptTs(d, 'updatedAt');
+    }
+
+    function isValidLegalUserFields(d) {
+      return isOptStr(d, 'legalBundleVersion', 40) &&
+        isOptStr(d, 'legalTermsVersion', 40) &&
+        isOptStr(d, 'legalPrivacyVersion', 40) &&
+        isOptStr(d, 'legalAiNoticeVersion', 40) &&
+        isOptStr(d, 'legalCommunityVersion', 40) &&
+        isOptBool(d, 'legalOptionalOptIn') &&
+        isOptTs(d, 'legalConsentAcceptedAt') &&
+        isOptStr(d, 'termsVersion', 40) &&
+        isOptTs(d, 'termsAcceptedAt') &&
+        isOptTs(d, 'privacyAcceptedAt') &&
+        isOptTs(d, 'updatedAt');
+    }
+
+    function isValidUserSelfServiceFields(d) {
+      return isValidLegalUserFields(d) &&
+        (!('blockedUserIds' in d) || (d.blockedUserIds is list && d.blockedUserIds.size() <= 500)) &&
+        isOptStr(d, 'appVersionName', 40) &&
+        isOptIntMin(d, 'appVersionCode', 0) &&
+        isOptStr(d, 'activeTeamId', 128);
+    }
+
+    function canUpdateUser(userId) {
+      let d = request.resource.data;
+      let r = resource.data;
+      let isOwn = request.auth.uid == userId;
+      let safeRoles = ['Yönetici', 'Okul Yöneticisi', 'Takım Kaptanı', 'Yetkili Öğretmen'];
+      return isPlatformAdmin() ||
+        (isOwn &&
+         d.diff(r).affectedKeys().hasOnly([
+           'legalBundleVersion', 'legalTermsVersion', 'legalPrivacyVersion',
+           'legalAiNoticeVersion', 'legalCommunityVersion', 'legalOptionalOptIn',
+           'legalConsentAcceptedAt', 'termsVersion', 'termsAcceptedAt',
+           'privacyAcceptedAt', 'blockedUserIds', 'appVersionName',
+           'appVersionCode', 'activeTeamId', 'updatedAt'
+         ]) &&
+         isValidUserSelfServiceFields(d)) ||
+        (!isOwn &&
+         d.diff(r).affectedKeys().hasOnly(['team', 'role', 'roles', 'status', 'activeTeamId', 'updatedAt']) &&
+         !(r.get('email', '').lower() in ['filim3290@gmail.com', 'mehmetilkerbas@gmail.com']) &&
+         (!('activeTeamId' in d) || d.activeTeamId == r.get('activeTeamId', '') || d.activeTeamId == '') &&
+         d.get('role', '') != 'Yönetici' &&
+         !('Yönetici' in d.get('roles', [])) &&
+         isTeamManager('blacksea_robotics')) ||
+        (isOwn && isBsrAuthorizedTeacherEmail() &&
+         d.get('isPlatformAdmin', false) == false &&
+         d.get('role', '') != 'Yönetici' &&
+         !('Yönetici' in d.get('roles', []))) ||
+        (isOwn &&
+         (!('status' in d) ||
+          d.status == r.get('status', 'pending') ||
+          (d.status == 'pending' && r.get('status', 'pending') in ['pending', 'rejected', 'revoked'])) &&
+         (((!('role' in d) || d.role == r.get('role', '')) &&
+           (!('roles' in d) || d.roles == r.get('roles', []))) ||
+          (d.get('role', '') == 'Takım Üyesi' &&
+           d.get('roles', []) == ['Takım Üyesi'] &&
+           d.get('isSuperAdmin', false) == false) ||
+          (hasMembership('blacksea_robotics', userId) &&
+           membershipIsActive(getMembership('blacksea_robotics', userId)) &&
+           !(d.get('role', '') in safeRoles) &&
+           !d.get('roles', []).hasAny(safeRoles))) &&
+         (!('isSuperAdmin' in d) || d.isSuperAdmin == r.get('isSuperAdmin', false) || d.isSuperAdmin == false) &&
+         (!('isPlatformAdmin' in d) || d.isPlatformAdmin == r.get('isPlatformAdmin', false)) &&
+         isValidUserSelfServiceFields(d));
+    }
+
+    function canUpdateTeam(teamId) {
+      let d = request.resource.data;
+      let r = resource.data;
+      let changed = d.diff(r).affectedKeys();
+      return (isPlatformAdmin() &&
+              ((changed.hasOnly(['memberCount', 'updatedAt']) &&
+                d.memberCount is int && d.memberCount >= 0 && isOptTs(d, 'updatedAt')) ||
+               (d.createdAt == r.createdAt &&
+                d.isMainTeam == r.isMainTeam &&
+                (teamId != 'blacksea_robotics' || d.status == 'approved') &&
+                isValidTeamDoc(d)))) ||
+             (changed.hasOnly(['memberCount', 'updatedAt']) &&
+              d.memberCount is int && d.memberCount >= 0 &&
+              isOptTs(d, 'updatedAt') &&
+              (isTeamManager(teamId) || (r.status == 'approved' && isActiveTeamMember(teamId)))) ||
+             (r.status == 'approved' &&
+              d.status == r.status &&
+              d.founderId == r.founderId &&
+              d.isMainTeam == r.isMainTeam &&
+              d.createdAt == r.createdAt &&
+              changed.hasOnly([
+                'name', 'shortCode', 'competition', 'schoolName', 'city',
+                'description', 'motto', 'logoKey', 'logoUrl', 'accentColorHex',
+                'managerName', 'managerContact', 'memberCount', 'updatedAt'
+              ]) &&
+              isTeamManager(teamId) &&
+              isValidTeamProfilePatch(d)) ||
+             (r.status in ['suspended', 'under_review'] &&
+              d.status == r.status &&
+              d.founderId == r.founderId &&
+              d.isMainTeam == r.isMainTeam &&
+              d.createdAt == r.createdAt &&
+              changed.hasOnly([
+                'appealText', 'appealStatus', 'appealByUserId', 'appealByName', 'appealSubmittedAt', 'updatedAt'
+              ]) &&
+              isStrLen(d.appealText, 10, 1000) &&
+              d.appealStatus == 'pending' &&
+              d.appealByUserId == request.auth.uid &&
+              isOptStr(d, 'appealByName', 120) &&
+              isOptTs(d, 'appealSubmittedAt') &&
+              isOptTs(d, 'updatedAt') &&
+              isTeamManager(teamId));
     }
 
     function isValidMembershipDoc(data) {
@@ -234,58 +381,7 @@ service cloud.firestore {
           !(request.resource.data.get('role', '') in ['Yönetici', 'Okul Yöneticisi', 'Takım Kaptanı', 'Yetkili Öğretmen']) &&
           !request.resource.data.get('roles', []).hasAny(['Yönetici', 'Okul Yöneticisi', 'Takım Kaptanı', 'Yetkili Öğretmen'])));
 
-      allow update: if isAuthenticated() && (
-        isPlatformAdmin() ||
-        (isTeamManager('blacksea_robotics') &&
-         !(resource.data.get('email', '').lower() in ['filim3290@gmail.com', 'mehmetilkerbas@gmail.com']) &&
-         request.resource.data.diff(resource.data).affectedKeys().hasOnly(['team', 'role', 'roles', 'status', 'activeTeamId', 'updatedAt']) &&
-         (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['activeTeamId']) || request.resource.data.get('activeTeamId', '') == '') &&
-         request.resource.data.get('role', '') != 'Yönetici' &&
-         !('Yönetici' in request.resource.data.get('roles', []))) ||
-        (isOwner(userId) && isBsrAuthorizedTeacherEmail() &&
-         request.resource.data.get('isPlatformAdmin', false) == false &&
-         request.resource.data.get('role', '') != 'Yönetici' &&
-         !('Yönetici' in request.resource.data.get('roles', []))) ||
-        (isOwner(userId) &&
-         (!('status' in request.resource.data) ||
-          request.resource.data.status == resource.data.get('status', 'pending') ||
-          (request.resource.data.status == 'pending' && resource.data.get('status', 'pending') in ['pending', 'rejected', 'revoked'])) &&
-         (((!('role' in request.resource.data) || request.resource.data.role == resource.data.get('role', '')) &&
-           (!('roles' in request.resource.data) || request.resource.data.roles == resource.data.get('roles', []))) ||
-          (request.resource.data.get('role', '') == 'Takım Üyesi' &&
-           request.resource.data.get('roles', []) == ['Takım Üyesi'] &&
-           request.resource.data.get('isSuperAdmin', false) == false) ||
-          (hasMembership('blacksea_robotics', userId) &&
-           membershipIsActive(getMembership('blacksea_robotics', userId)) &&
-           !(request.resource.data.get('role', '') in ['Yönetici', 'Okul Yöneticisi', 'Takım Kaptanı', 'Yetkili Öğretmen']) &&
-           !request.resource.data.get('roles', []).hasAny(['Yönetici', 'Okul Yöneticisi', 'Takım Kaptanı', 'Yetkili Öğretmen']))) &&
-         (!('isSuperAdmin' in request.resource.data) ||
-          request.resource.data.isSuperAdmin == resource.data.get('isSuperAdmin', false) ||
-          request.resource.data.isSuperAdmin == false) &&
-         (!('isPlatformAdmin' in request.resource.data) || request.resource.data.isPlatformAdmin == resource.data.get('isPlatformAdmin', false)) &&
-         (!('blockedUserIds' in request.resource.data) ||
-          (request.resource.data.blockedUserIds is list && request.resource.data.blockedUserIds.size() <= 500)) &&
-         (!('termsVersion' in request.resource.data) ||
-          (request.resource.data.termsVersion is string && request.resource.data.termsVersion.size() <= 40)) &&
-         (!('termsAcceptedAt' in request.resource.data) ||
-          (request.resource.data.termsAcceptedAt is timestamp && request.resource.data.termsAcceptedAt <= request.time)) &&
-         (!('privacyAcceptedAt' in request.resource.data) ||
-          (request.resource.data.privacyAcceptedAt is timestamp && request.resource.data.privacyAcceptedAt <= request.time)) &&
-         (!('legalBundleVersion' in request.resource.data) ||
-          (request.resource.data.legalBundleVersion is string && request.resource.data.legalBundleVersion.size() <= 40)) &&
-         (!('legalTermsVersion' in request.resource.data) ||
-          (request.resource.data.legalTermsVersion is string && request.resource.data.legalTermsVersion.size() <= 40)) &&
-         (!('legalPrivacyVersion' in request.resource.data) ||
-          (request.resource.data.legalPrivacyVersion is string && request.resource.data.legalPrivacyVersion.size() <= 40)) &&
-         (!('legalAiNoticeVersion' in request.resource.data) ||
-          (request.resource.data.legalAiNoticeVersion is string && request.resource.data.legalAiNoticeVersion.size() <= 40)) &&
-         (!('legalCommunityVersion' in request.resource.data) ||
-          (request.resource.data.legalCommunityVersion is string && request.resource.data.legalCommunityVersion.size() <= 40)) &&
-         (!('legalOptionalOptIn' in request.resource.data) ||
-          request.resource.data.legalOptionalOptIn is bool) &&
-         (!('legalConsentAcceptedAt' in request.resource.data) ||
-          (request.resource.data.legalConsentAcceptedAt is timestamp && request.resource.data.legalConsentAcceptedAt <= request.time)))
-      );
+      allow update: if isAuthenticated() && canUpdateUser(userId);
 
       allow delete: if isOwner(userId) || (
         isPlatformAdmin() &&
@@ -327,46 +423,7 @@ service cloud.firestore {
          isPlatformAdmin())
       );
 
-      allow update: if isAuthenticated() && (
-        (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['memberCount', 'updatedAt']) &&
-         request.resource.data.memberCount is int &&
-         request.resource.data.memberCount >= 0 &&
-         request.resource.data.updatedAt is timestamp &&
-         request.resource.data.updatedAt <= request.time &&
-         (isPlatformAdmin() ||
-          isTeamManager(teamId) ||
-          (resource.data.status == 'approved' && isActiveTeamMember(teamId)))) ||
-        (isValidTeamDoc(request.resource.data) && (
-          (isPlatformAdmin() &&
-           request.resource.data.createdAt == resource.data.createdAt &&
-           request.resource.data.isMainTeam == resource.data.isMainTeam &&
-           (teamId != 'blacksea_robotics' || request.resource.data.status == 'approved')) ||
-          (resource.data.status == 'approved' &&
-           request.resource.data.status == resource.data.status &&
-           request.resource.data.founderId == resource.data.founderId &&
-           request.resource.data.isMainTeam == resource.data.isMainTeam &&
-           request.resource.data.createdAt == resource.data.createdAt &&
-           request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-             'name', 'shortCode', 'competition', 'schoolName', 'city',
-             'description', 'motto', 'logoKey', 'logoUrl', 'accentColorHex',
-             'managerName', 'managerContact', 'memberCount', 'updatedAt'
-           ]) &&
-           isTeamManager(teamId)) ||
-          (resource.data.status in ['suspended', 'under_review'] &&
-           request.resource.data.status == resource.data.status &&
-           request.resource.data.founderId == resource.data.founderId &&
-           request.resource.data.isMainTeam == resource.data.isMainTeam &&
-           request.resource.data.createdAt == resource.data.createdAt &&
-           request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-             'appealText', 'appealStatus', 'appealByUserId', 'appealByName', 'appealSubmittedAt', 'updatedAt'
-           ]) &&
-           request.resource.data.appealText is string &&
-           request.resource.data.appealText.size() >= 10 &&
-           request.resource.data.appealStatus == 'pending' &&
-           request.resource.data.appealByUserId == request.auth.uid &&
-           isTeamManager(teamId))
-        ))
-      );
+      allow update: if isAuthenticated() && canUpdateTeam(teamId);
 
       allow delete: if isAuthenticated() && teamId != 'blacksea_robotics' && (
         isPlatformAdmin() ||
@@ -952,7 +1009,6 @@ service cloud.firestore {
         request.resource.data.reporterId == request.auth.uid &&
         request.resource.data.teamId is string &&
         isValidId(request.resource.data.teamId) &&
-        (isActiveTeamMember(request.resource.data.teamId) || isPlatformAdmin()) &&
         request.resource.data.reason is string &&
         request.resource.data.reason.size() > 0 &&
         request.resource.data.reason.size() <= 120 &&

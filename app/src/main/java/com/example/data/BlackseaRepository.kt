@@ -887,7 +887,10 @@ class BlackseaRepository(val db: FirebaseFirestore) {
                         return@addSnapshotListener
                     }
                     val profile = if (snapshot != null && snapshot.exists()) {
-                        snapshot.toObject(UserProfile::class.java)
+                        snapshot.toObject(
+                            UserProfile::class.java,
+                            com.google.firebase.firestore.DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                        )
                     } else {
                         null
                     }
@@ -909,7 +912,10 @@ class BlackseaRepository(val db: FirebaseFirestore) {
                         return@addSnapshotListener
                     }
                     if (snapshot != null && snapshot.exists()) {
-                        val profile = snapshot.toObject(UserProfile::class.java)
+                        val profile = snapshot.toObject(
+                            UserProfile::class.java,
+                            com.google.firebase.firestore.DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                        )
                         if (profile != null) {
                             trySend(UserProfileLoadState.Found(profile))
                         } else {
@@ -5088,7 +5094,7 @@ class BlackseaRepository(val db: FirebaseFirestore) {
             )
             recordedDocs.forEach { docType ->
                 val verSlug = docType.version.replace(".", "_")
-                val consentId = "${uid}_${docType.firestoreDocType}_${verSlug}_$stamp"
+                val consentId = "${uid}_${docType.firestoreDocType}_${verSlug}_$stamp".take(128)
                 val ref = db.collection("legal_consents").document(consentId)
                 batch.set(
                     ref,

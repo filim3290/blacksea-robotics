@@ -203,6 +203,17 @@ test("Platform founder can revoke or delete non-founder users; Yetkili Öğretme
       status: "approved",
       isSuperAdmin: true
     });
+    await ctx.firestore().collection("team_memberships").doc("blacksea_robotics_teacher1").set({
+      teamId: "blacksea_robotics",
+      userId: "teacher1",
+      userName: "Teacher One",
+      userEmail: "teacher1@example.com",
+      subTeam: "Yönetim",
+      role: "Yetkili Öğretmen",
+      roles: ["Yetkili Öğretmen"],
+      status: "active",
+      isTeamAdmin: true
+    });
     await ctx.firestore().collection("users").doc("member1").set({
       userId: "member1",
       email: "member1@example.com",
@@ -305,6 +316,17 @@ test("Message sender can edit text within 1 hour, denied after 1 hour, and non-o
       roles: ["Yönetici"],
       status: "approved",
       isSuperAdmin: true
+    });
+    await db.collection("team_memberships").doc("blacksea_robotics_mgr_u").set({
+      teamId: "blacksea_robotics",
+      userId: "mgr_u",
+      userName: "BSR Manager",
+      userEmail: "mgr@example.com",
+      subTeam: "Yönetim",
+      role: "Takım Kaptanı",
+      roles: ["Takım Kaptanı"],
+      status: "active",
+      isTeamAdmin: true
     });
     await db.collection("rooms").doc("general").collection("messages").doc("fresh_msg").set({
       roomId: "general",
@@ -2611,5 +2633,165 @@ test("Confidential ugc_reports and ai_reports enforce privacy, team membership, 
   await assertSucceeds(devDb.collection("ai_reports").doc("ai_rep_1").get());
   await assertSucceeds(founderDb.collection("ai_reports").doc("ai_rep_1").get());
   await assertFails(badDb.collection("ai_reports").doc("ai_rep_1").get());
+
+  // Non-member authenticated user can also report an AI response they received, but cannot spoof reporterId or read others'
+  const outsiderDb = testEnv.authenticatedContext("outsider_uid", { email: "outsider@example.com", email_verified: true }).firestore();
+  await assertSucceeds(
+    outsiderDb.collection("ai_reports").doc("ai_rep_nonmember").set({
+      teamId: "blacksea_robotics",
+      reporterId: "outsider_uid",
+      reason: "Uygunsuz içerik",
+      promptPreview: "Test",
+      responsePreview: "Test yanıt",
+      status: "open",
+      createdAt: ts
+    })
+  );
+  await assertFails(
+    outsiderDb.collection("ai_reports").doc("ai_rep_spoof").set({
+      teamId: "blacksea_robotics",
+      reporterId: "alpha_dev",
+      reason: "Sahte bildirim",
+      promptPreview: "Test",
+      responsePreview: "Test yanıt",
+      status: "open",
+      createdAt: ts
+    })
+  );
+  await assertFails(outsiderDb.collection("ai_reports").doc("ai_rep_1").get());
+  await assertSucceeds(outsiderDb.collection("ai_reports").doc("ai_rep_nonmember").get());
 });
+
+test("legal_consents and owner legal/preference self-service updates succeed without allowing privilege escalation", async () => {
+  const ts = new Date(Date.now() - 1000);
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("users").doc("member_legal").set({
+      userId: "member_legal",
+      email: "legal@example.com",
+      displayName: "Legal Member",
+      role: "Takım Kaptanı",
+      roles: ["Takım Kaptanı"],
+      status: "pending",
+      isSuperAdmin: false,
+      isPlatformAdmin: false,
+      activeTeamId: ""
+    });
+  });
+
+  const memberDb = testEnv.authenticatedContext("member_legal", {
+    email: "legal@example.com",
+    email_verified: true
+  }).firestore();
+  const otherDb = testEnv.authenticatedContext("other_user", {
+    email: "other@example.com",
+    email_verified: true
+  }).firestore();
+  const founderDb = testEnv.authenticatedContext("founder_uid", {
+    email: "filim3290@gmail.com",
+    email_verified: true
+  }).firestore();
+
+  // 1. Atomic batch matching saveLegalConsentBundle succeeds even for pending/captain legacy profile
+  const batch = memberDb.batch();
+  const docTypes = ["terms_of_use", "privacy_kvkk_notice", "ai_notice", "community_rules"];
+  for (const dt of docTypes) {
+    batch.set(memberDb.collection("legal_consents").doc(`member_legal_${dt}_2026_12_2_1700000000000`), {
+      userId: "member_legal",
+      docType: dt,
+      docVersion: "2026.12.2",
+      effectiveDate: "2026-12-18",
+      accepted: true,
+      termsAccepted: true,
+      privacyNoticeRead: true,
+      optionalAnalyticsOptIn: false,
+      appVersionName: "1.0.12",
+      acceptedAt: ts
+    });
+  }
+  batch.update(memberDb.collection("users").doc("member_legal"), {
+    legalBundleVersion: "2026.12.2",
+    legalTermsVersion: "2026.12.2",
+    legalPrivacyVersion: "2026.12.2",
+    legalAiNoticeVersion: "2026.12.2",
+    legalCommunityVersion: "2026.12.2",
+    legalOptionalOptIn: false,
+    legalConsentAcceptedAt: ts,
+    termsVersion: "2026.12.2",
+    termsAcceptedAt: ts,
+    privacyAcceptedAt: ts,
+    updatedAt: ts
+  });
+  await assertSucceeds(batch.commit());
+
+  // 2. Owner can toggle optional consent, update block list, sync app version, and set activeTeamId
+  await assertSucceeds(
+    memberDb.collection("users").doc("member_legal").update({
+      legalOptionalOptIn: true,
+      updatedAt: ts
+    })
+  );
+  await assertSucceeds(
+    memberDb.collection("users").doc("member_legal").update({
+      blockedUserIds: ["other_user"],
+      updatedAt: ts
+    })
+  );
+  await assertSucceeds(
+    memberDb.collection("users").doc("member_legal").update({
+      appVersionName: "1.0.12",
+      appVersionCode: 13,
+      updatedAt: ts
+    })
+  );
+  await assertSucceeds(
+    memberDb.collection("users").doc("member_legal").update({
+      activeTeamId: "team_alpha",
+      updatedAt: ts
+    })
+  );
+
+  // 3. Owner CANNOT escalate role/status/isPlatformAdmin alongside legal consent update
+  await assertFails(
+    memberDb.collection("users").doc("member_legal").update({
+      legalOptionalOptIn: false,
+      isPlatformAdmin: true,
+      updatedAt: ts
+    })
+  );
+  await assertFails(
+    memberDb.collection("users").doc("member_legal").update({
+      legalOptionalOptIn: false,
+      status: "active",
+      updatedAt: ts
+    })
+  );
+
+  // 4. legal_consents privacy, immutability, forbidden device identifiers, and owner deletion
+  const consentRef = "member_legal_terms_of_use_2026_12_2_1700000000000";
+  await assertSucceeds(memberDb.collection("legal_consents").doc(consentRef).get());
+  await assertSucceeds(founderDb.collection("legal_consents").doc(consentRef).get());
+  await assertFails(otherDb.collection("legal_consents").doc(consentRef).get());
+  await assertFails(
+    memberDb.collection("legal_consents").doc(consentRef).update({ optionalAnalyticsOptIn: true })
+  );
+  await assertFails(
+    memberDb.collection("legal_consents").doc("bad_ip_doc").set({
+      userId: "member_legal",
+      docType: "terms_of_use",
+      docVersion: "2026.12.2",
+      effectiveDate: "2026-12-18",
+      accepted: true,
+      termsAccepted: true,
+      privacyNoticeRead: true,
+      optionalAnalyticsOptIn: false,
+      appVersionName: "1.0.12",
+      acceptedAt: ts,
+      ipAddress: "127.0.0.1"
+    })
+  );
+  await assertFails(otherDb.collection("legal_consents").doc(consentRef).delete());
+  await assertSucceeds(memberDb.collection("legal_consents").doc(consentRef).delete());
+});
+
 

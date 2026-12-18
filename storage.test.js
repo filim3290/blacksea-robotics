@@ -134,7 +134,8 @@ beforeEach(async () => {
     email: "a1@test.com",
     status: "active",
     role: "Takım Üyesi",
-    roles: ["Takım Üyesi"]
+    roles: ["Takım Üyesi"],
+    activeTeamId: "team_a"
   });
   await seedDoc("users", "team_a_member2", {
     userId: "team_a_member2",
@@ -142,7 +143,8 @@ beforeEach(async () => {
     email: "a2@test.com",
     status: "active",
     role: "Takım Üyesi",
-    roles: ["Takım Üyesi"]
+    roles: ["Takım Üyesi"],
+    activeTeamId: "team_a"
   });
   await seedDoc("users", "team_a_mgr", {
     userId: "team_a_mgr",
@@ -150,7 +152,8 @@ beforeEach(async () => {
     email: "managera@test.com",
     status: "active",
     role: "Takım Kaptanı",
-    roles: ["Takım Kaptanı"]
+    roles: ["Takım Kaptanı"],
+    activeTeamId: "team_a"
   });
   await seedDoc("users", "team_b_member", {
     userId: "team_b_member",
@@ -158,7 +161,8 @@ beforeEach(async () => {
     email: "b@test.com",
     status: "active",
     role: "Takım Üyesi",
-    roles: ["Takım Üyesi"]
+    roles: ["Takım Üyesi"],
+    activeTeamId: "team_b"
   });
   await seedDoc("users", "team_a_pending", {
     userId: "team_a_pending",
@@ -166,7 +170,8 @@ beforeEach(async () => {
     email: "pending_a@test.com",
     status: "active",
     role: "Takım Üyesi",
-    roles: ["Takım Üyesi"]
+    roles: ["Takım Üyesi"],
+    activeTeamId: ""
   });
   await seedDoc("users", "bsr_member", {
     userId: "bsr_member",
@@ -174,7 +179,8 @@ beforeEach(async () => {
     email: "bsr@test.com",
     status: "active",
     role: "Takım Üyesi",
-    roles: ["Takım Üyesi"]
+    roles: ["Takım Üyesi"],
+    activeTeamId: "blacksea_robotics"
   });
 
   // Memberships
