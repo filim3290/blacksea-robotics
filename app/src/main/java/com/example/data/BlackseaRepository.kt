@@ -9,7 +9,6 @@ import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.util.Base64
 import com.example.R
-import com.example.model.AiResponseReport
 import com.example.model.BLACKSEA_AUTHORIZED_TEACHER_EMAIL
 import com.example.model.BLACKSEA_AUTHORIZED_TEACHER_NAME
 import com.example.model.CURRENT_UGC_TERMS_VERSION
@@ -18,7 +17,6 @@ import com.example.model.ChatRoom
 import com.example.model.IdeaComment
 import com.example.model.IdeaItem
 import com.example.model.IdeaStatus
-import com.example.model.LEGAL_AI_NOTICE_VERSION
 import com.example.model.LEGAL_BUNDLE_VERSION
 import com.example.model.LEGAL_COMMUNITY_VERSION
 import com.example.model.LEGAL_EFFECTIVE_DATE
@@ -5089,7 +5087,6 @@ class BlackseaRepository(val db: FirebaseFirestore) {
             val recordedDocs = listOf(
                 LegalDocumentType.TERMS_OF_USE,
                 LegalDocumentType.PRIVACY_KVKK_NOTICE,
-                LegalDocumentType.AI_NOTICE,
                 LegalDocumentType.COMMUNITY_RULES
             )
             recordedDocs.forEach { docType ->
@@ -5120,7 +5117,6 @@ class BlackseaRepository(val db: FirebaseFirestore) {
                     "legalBundleVersion" to LEGAL_BUNDLE_VERSION,
                     "legalTermsVersion" to LEGAL_TERMS_VERSION,
                     "legalPrivacyVersion" to LEGAL_PRIVACY_VERSION,
-                    "legalAiNoticeVersion" to LEGAL_AI_NOTICE_VERSION,
                     "legalCommunityVersion" to LEGAL_COMMUNITY_VERSION,
                     "legalOptionalOptIn" to optionalOptIn,
                     "legalConsentAcceptedAt" to serverNow,
@@ -5344,51 +5340,5 @@ class BlackseaRepository(val db: FirebaseFirestore) {
             handleFirestoreError(e, OperationType.UPDATE, "ugc_reports/$cleanId")
             Result.failure(e)
         }
-    }
-
-    suspend fun submitAiResponseReport(
-        teamId: String,
-        reason: String,
-        promptPreview: String,
-        responsePreview: String
-    ): Result<String> {
-        val uid = requireUserId()
-        val cleanTeamId = teamId.trim().ifBlank { PLATFORM_MAIN_TEAM_ID }
-        val cleanReason = reason.trim().take(120)
-        if (cleanReason.isBlank()) {
-            return Result.failure(IllegalArgumentException("Bildirim gerekçesi boş olamaz."))
-        }
-        return try {
-            val docRef = db.collection("ai_reports").document()
-            val payload = mapOf(
-                "teamId" to cleanTeamId,
-                "reporterId" to uid,
-                "reason" to cleanReason,
-                "promptPreview" to promptPreview.trim().take(500),
-                "responsePreview" to responsePreview.trim().take(1000),
-                "status" to "open",
-                "createdAt" to FieldValue.serverTimestamp()
-            )
-            docRef.set(payload).await()
-            Result.success(docRef.id)
-        } catch (ce: CancellationException) {
-            throw ce
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.CREATE, "ai_reports")
-            Result.failure(e)
-        }
-    }
-
-    fun observeAiReports(): Flow<List<AiResponseReport>> {
-        return db.collection("ai_reports")
-            .snapshots()
-            .map { snap ->
-                snap.toObjects(AiResponseReport::class.java)
-                    .sortedByDescending { it.createdAt?.toDate()?.time ?: 0L }
-            }
-            .catch { error ->
-                handleFirestoreError(error, OperationType.LIST, "ai_reports")
-                emit(emptyList())
-            }
     }
 }

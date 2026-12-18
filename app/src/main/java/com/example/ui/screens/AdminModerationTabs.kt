@@ -23,7 +23,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.Gavel
 import androidx.compose.material3.AlertDialog
@@ -56,7 +55,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.BlackseaRepository
-import com.example.model.AiResponseReport
 import com.example.model.UgcReport
 import com.example.model.UgcReportStatus
 import com.example.model.UgcReportTargetType
@@ -390,142 +388,5 @@ fun UgcModerationTab(
                 }
             }
         )
-    }
-}
-
-@Composable
-fun AiReportsAdminTab(
-    reports: List<AiResponseReport>,
-    modifier: Modifier = Modifier
-) {
-    val ext = MaterialTheme.blackseaColors
-
-    LazyColumn(
-        modifier = modifier
-            .fillMaxSize()
-            .padding(horizontal = 16.dp)
-            .testTag("ai_reports_admin_tab"),
-        contentPadding = PaddingValues(vertical = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        item {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(14.dp),
-                colors = CardDefaults.cardColors(containerColor = ext.accentBlueContainer.copy(alpha = 0.45f)),
-                border = BorderStroke(1.dp, ext.accentBlue.copy(alpha = 0.25f))
-            ) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(
-                        text = "Yapay Zeka Yanıt Bildirimleri",
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Text(
-                        text = "Kullanıcıların Gemini AI asistanı hakkında bildirdiği yanıt kayıtları (kimlik bilgileri gizli tutulur).",
-                        fontSize = 12.sp,
-                        color = ext.textSecondary
-                    )
-                }
-            }
-        }
-
-        if (reports.isEmpty()) {
-            item {
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(14.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    border = BorderStroke(1.dp, ext.cardBorder)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(24.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = "Henüz bildirilmiş bir AI yanıtı bulunmuyor.",
-                            fontSize = 13.sp,
-                            color = ext.textMuted
-                        )
-                    }
-                }
-            }
-        } else {
-            items(reports, key = { it.id.ifBlank { it.reason + it.promptPreview } }) { report ->
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(14.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    border = BorderStroke(1.dp, ext.cardBorder)
-                ) {
-                    Column(
-                        modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.AutoAwesome,
-                                    contentDescription = null,
-                                    tint = ext.accentBlue,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Text(
-                                    text = report.reason,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = ext.dangerText
-                                )
-                            }
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = ext.dangerContainer
-                            ) {
-                                Text(
-                                    text = if (report.status == "open") "Açık" else report.status,
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = ext.dangerText,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                )
-                            }
-                        }
-
-                        if (report.promptPreview.isNotBlank()) {
-                            Text(
-                                text = "İstem: ${report.promptPreview}",
-                                fontSize = 12.sp,
-                                color = ext.textSecondary
-                            )
-                        }
-
-                        if (report.responsePreview.isNotBlank()) {
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = MaterialTheme.colorScheme.surfaceVariant,
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text(
-                                    text = report.responsePreview,
-                                    fontSize = 12.sp,
-                                    color = ext.textPrimary,
-                                    modifier = Modifier.padding(10.dp)
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
     }
 }

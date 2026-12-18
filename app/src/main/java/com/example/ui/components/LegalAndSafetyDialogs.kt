@@ -26,7 +26,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.MenuBook
-import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.Gavel
@@ -83,13 +82,6 @@ val UGC_REPORT_REASONS = listOf(
     "Diğer"
 )
 
-val AI_REPORT_REASONS = listOf(
-    "Hatalı veya tehlikeli teknik bilgi",
-    "Uygunsuz veya zararlı ifade",
-    "Konu dışı / yanıltıcı çıktı",
-    "Diğer"
-)
-
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun FirstUseLegalConsentGateScreen(
@@ -101,11 +93,11 @@ fun FirstUseLegalConsentGateScreen(
 ) {
     val ext = MaterialTheme.blackseaColors
     var termsAndCommunityAccepted by rememberSaveable { mutableStateOf(false) }
-    var privacyAndAiNoticeRead by rememberSaveable { mutableStateOf(false) }
+    var privacyNoticeRead by rememberSaveable { mutableStateOf(false) }
     var optionalOptIn by rememberSaveable { mutableStateOf(false) }
     var activeDocToRead by remember { mutableStateOf<LegalDocumentType?>(null) }
 
-    val canProceed = termsAndCommunityAccepted && privacyAndAiNoticeRead && !isSubmitting
+    val canProceed = termsAndCommunityAccepted && privacyNoticeRead && !isSubmitting
 
     Box(
         modifier = modifier
@@ -219,7 +211,6 @@ fun FirstUseLegalConsentGateScreen(
                                 ) {
                                     Icon(
                                         imageVector = when (docType) {
-                                            LegalDocumentType.AI_NOTICE -> Icons.Default.AutoAwesome
                                             LegalDocumentType.PRIVACY_KVKK_NOTICE -> Icons.Default.PrivacyTip
                                             LegalDocumentType.COMMUNITY_RULES -> Icons.Default.Gavel
                                             else -> Icons.AutoMirrored.Filled.MenuBook
@@ -262,10 +253,10 @@ fun FirstUseLegalConsentGateScreen(
                         HorizontalDivider(color = ext.cardBorder)
 
                         LegalCheckboxRow(
-                            checked = privacyAndAiNoticeRead,
+                            checked = privacyNoticeRead,
                             enabled = !isSubmitting,
-                            onCheckedChange = { privacyAndAiNoticeRead = it },
-                            title = "Gizlilik Politikası, KVKK Aydınlatma Metni ve Yapay Zeka Bilgilendirmesi'ni okudum.",
+                            onCheckedChange = { privacyNoticeRead = it },
+                            title = "Gizlilik Politikası ve KVKK Aydınlatma Metni'ni okudum.",
                             subtitle = "Zorunlu bilgilendirme okundu onayı — İsteğe bağlı rıza şartı değildir; yalnızca aydınlatma metinlerinin sunulduğunu doğrular.",
                             testTag = "consent_checkbox_privacy_read"
                         )
@@ -443,7 +434,6 @@ fun LegalDocumentReaderDialog(
                     Icon(
                         imageVector = when (docType) {
                             LegalDocumentType.PRIVACY_KVKK_NOTICE -> Icons.Default.PrivacyTip
-                            LegalDocumentType.AI_NOTICE -> Icons.Default.AutoAwesome
                             LegalDocumentType.COMMUNITY_RULES -> Icons.Default.Gavel
                             else -> Icons.Default.Shield
                         },
@@ -860,110 +850,6 @@ fun BlockedUsersDialog(
         confirmButton = {
             TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) {
                 Text("Kapat", fontWeight = FontWeight.Bold)
-            }
-        }
-    )
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-fun AiReportDialog(
-    promptPreview: String,
-    responsePreview: String,
-    isSubmitting: Boolean,
-    onSubmit: (reason: String) -> Unit,
-    onDismiss: () -> Unit
-) {
-    val ext = MaterialTheme.blackseaColors
-    var selectedReason by remember { mutableStateOf(AI_REPORT_REASONS.first()) }
-    var customNote by remember { mutableStateOf("") }
-
-    AlertDialog(
-        onDismissRequest = { if (!isSubmitting) onDismiss() },
-        icon = {
-            Icon(
-                imageVector = Icons.Default.Flag,
-                contentDescription = "AI Yanıtını Bildir",
-                tint = ext.dangerText,
-                modifier = Modifier.size(28.dp)
-            )
-        },
-        title = { Text("Yapay Zeka Yanıtını Bildir", fontWeight = FontWeight.Bold) },
-        text = {
-            Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Text(
-                    text = "Yanıltıcı, hatalı veya güvensiz bulduğunuz AI yanıtını platform moderatörlerine bildirin.",
-                    fontSize = 12.sp,
-                    color = ext.textSecondary
-                )
-                if (promptPreview.isNotBlank() || responsePreview.isNotBlank()) {
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(
-                            text = responsePreview.take(180).ifBlank { promptPreview.take(180) },
-                            fontSize = 12.sp,
-                            color = ext.textPrimary,
-                            modifier = Modifier.padding(10.dp)
-                        )
-                    }
-                }
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    AI_REPORT_REASONS.forEach { reason ->
-                        FilterChip(
-                            selected = selectedReason == reason,
-                            onClick = { if (!isSubmitting) selectedReason = reason },
-                            label = { Text(reason, fontSize = 11.sp) },
-                            modifier = Modifier.heightIn(min = 48.dp)
-                        )
-                    }
-                }
-                if (selectedReason == "Diğer") {
-                    OutlinedTextField(
-                        value = customNote,
-                        onValueChange = { if (it.length <= 120) customNote = it },
-                        label = { Text("Kısa Açıklama") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(10.dp)
-                    )
-                }
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = {
-                    val finalReason = if (selectedReason == "Diğer" && customNote.isNotBlank()) {
-                        customNote.trim()
-                    } else {
-                        selectedReason
-                    }
-                    onSubmit(finalReason)
-                },
-                enabled = !isSubmitting,
-                colors = ButtonDefaults.buttonColors(containerColor = ext.dangerSolid, contentColor = Color.White),
-                modifier = Modifier
-                    .heightIn(min = 48.dp)
-                    .testTag("ai_report_submit_button")
-            ) {
-                if (isSubmitting) {
-                    CircularProgressIndicator(modifier = Modifier.size(16.dp), color = Color.White, strokeWidth = 2.dp)
-                } else {
-                    Text("Bildir", fontWeight = FontWeight.Bold)
-                }
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss, enabled = !isSubmitting, modifier = Modifier.heightIn(min = 48.dp)) {
-                Text("İptal")
             }
         }
     )

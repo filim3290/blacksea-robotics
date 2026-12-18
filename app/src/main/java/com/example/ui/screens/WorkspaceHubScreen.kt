@@ -9,7 +9,6 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Assignment
 import androidx.compose.material.icons.filled.Analytics
-import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.PrecisionManufacturing
@@ -52,8 +51,7 @@ private val WORKSPACE_TABS = listOf(
     WorkspaceTabSpec("robot_lab", "Robot Lab", Icons.Default.PrecisionManufacturing),
     WorkspaceTabSpec("calendar", "Takvim & Yarışma", Icons.Default.CalendarMonth),
     WorkspaceTabSpec("inventory", "Envanter", Icons.Default.Inventory2),
-    WorkspaceTabSpec("stats", "İstatistikler", Icons.Default.Analytics),
-    WorkspaceTabSpec("ai", "AI Asistan", Icons.Default.AutoAwesome)
+    WorkspaceTabSpec("stats", "İstatistikler", Icons.Default.Analytics)
 )
 
 @Composable
@@ -92,7 +90,6 @@ fun WorkspaceHubScreen(
     val members by remember(teamId) { repository.observeTeamMemberships(teamId) }.collectAsState(initial = emptyList())
     val files by remember(teamId) { repository.observeSharedFiles(teamId) }.collectAsState(initial = emptyList())
     val ideas by remember(teamId) { repository.observeIdeas(teamId = teamId) }.collectAsState(initial = emptyList())
-    val announcements by remember(teamId) { repository.observeAnnouncements(teamId) }.collectAsState(initial = emptyList())
 
     Column(
         modifier = modifier
@@ -177,7 +174,7 @@ fun WorkspaceHubScreen(
                     members = members,
                     isManager = isManager
                 )
-                "stats" -> TeamStatisticsScreen(
+                else -> TeamStatisticsScreen(
                     activeTeam = activeTeam,
                     members = members,
                     projects = projects,
@@ -187,17 +184,6 @@ fun WorkspaceHubScreen(
                     inventoryItems = inventoryItems,
                     files = files,
                     ideas = ideas
-                )
-                else -> AiAssistantScreen(
-                    activeTeam = activeTeam,
-                    currentUserProfile = currentUserProfile,
-                    workspaceRepo = workspaceRepo,
-                    projects = projects,
-                    tasks = tasks,
-                    events = events,
-                    competitions = competitions,
-                    inventoryItems = inventoryItems,
-                    announcements = announcements
                 )
             }
         }

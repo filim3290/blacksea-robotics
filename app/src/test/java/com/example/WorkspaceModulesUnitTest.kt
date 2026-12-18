@@ -2,12 +2,8 @@ package com.example
 
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
-import com.example.ai.buildTeamContextSummary
-import com.example.ai.parseAiDraftJson
 import com.example.data.computeTeamStatistics
-import com.example.model.CalendarEventType
 import com.example.model.CompetitionParticipationStatus
-import com.example.model.CompetitionPrepStage
 import com.example.model.IdeaItem
 import com.example.model.InventoryItem
 import com.example.model.PredefinedRoles
@@ -15,14 +11,10 @@ import com.example.model.RobotMilestone
 import com.example.model.RobotProject
 import com.example.model.RobotProjectStatus
 import com.example.model.SharedProjectFile
-import com.example.model.TeamAnnouncement
 import com.example.model.TeamCalendarEvent
 import com.example.model.TeamCompetition
-import com.example.model.TeamInfo
 import com.example.model.TeamMembership
-import com.example.model.TeamStatus
 import com.example.model.TeamTask
-import com.example.model.TeamTaskPriority
 import com.example.model.TeamTaskStatus
 import com.example.model.TeamType
 import com.example.model.UserStatus
@@ -173,70 +165,6 @@ class WorkspaceModulesUnitTest {
         assertEquals(0L, emptySummary.totalInventoryUnits)
         assertEquals(7, emptySummary.weeklyTaskTrend.size)
         assertTrue(emptySummary.weeklyTaskTrend.all { it.second == 0 })
-    }
-
-    @Test
-    fun `parseAiDraftJson parses valid task, calendar_event, robot_project and falls back to none`() {
-        val taskJson = """
-            {
-              "kind": "task",
-              "title": "Otonom kamera kalibrasyonu",
-              "description": "AprilTag tespiti için pozlama ayarı",
-              "subTeam": "Yazılım Ekibi",
-              "priority": "Yüksek",
-              "dueDateText": "Cuma 17:00"
-            }
-        """.trimIndent()
-        val parsedTask = parseAiDraftJson(taskJson)
-        assertEquals("task", parsedTask.kind)
-        assertEquals("Otonom kamera kalibrasyonu", parsedTask.title)
-        assertEquals(TeamType.SOFTWARE.displayName, parsedTask.subTeam)
-        assertEquals(TeamTaskPriority.HIGH, parsedTask.priority)
-        assertTrue(parsedTask.hasActionableDraft())
-
-        val eventJson = """
-            {
-              "kind": "calendar_event",
-              "title": "Atölye Sürüş Testi",
-              "eventType": "robot_test",
-              "location": "Spor Salonu"
-            }
-        """.trimIndent()
-        val parsedEvent = parseAiDraftJson(eventJson)
-        assertEquals("calendar_event", parsedEvent.kind)
-        assertEquals(CalendarEventType.ROBOT_TEST, parsedEvent.eventType)
-        assertEquals("Spor Salonu", parsedEvent.location)
-
-        val invalidJson = """{"kind": "delete_database", "title": "Hack"}"""
-        val fallback = parseAiDraftJson(invalidJson)
-        assertEquals("none", fallback.kind)
-        assertFalse(fallback.hasActionableDraft())
-    }
-
-    @Test
-    fun `buildTeamContextSummary includes strictly active team context without other team leaks`() {
-        val activeTeam = TeamInfo(
-            id = "team_alpha",
-            name = "Alpha Robotics",
-            shortCode = "ALP",
-            schoolName = "Ünye Fen Lisesi",
-            city = "Ordu",
-            competition = "TEKNOFEST",
-            status = TeamStatus.APPROVED
-        )
-        val projects = listOf(RobotProject(id = "p_alpha", teamId = "team_alpha", name = "AlphaBot-2026"))
-        val tasks = listOf(TeamTask(id = "t_alpha", teamId = "team_alpha", title = "Swerve Modülü Montajı"))
-        val events = listOf(TeamCalendarEvent(id = "e_alpha", teamId = "team_alpha", title = "Haftalık Senkron", dateTimeMs = Long.MAX_VALUE / 2))
-        val comps = listOf(TeamCompetition(id = "c_alpha", teamId = "team_alpha", name = "TEKNOFEST İHA", prepStage = CompetitionPrepStage.READY))
-        val inv = listOf(InventoryItem(id = "i_alpha", teamId = "team_alpha", name = "LiPo 4S", quantity = 1, minStockThreshold = 3))
-        val ann = listOf(TeamAnnouncement(id = "a_alpha", teamId = "team_alpha", title = "Atölye Saati", content = "Cumartesi 10:00"))
-
-        val summary = buildTeamContextSummary(activeTeam, projects, tasks, events, comps, inv, ann)
-        assertTrue(summary.contains("Alpha Robotics"))
-        assertTrue(summary.contains("AlphaBot-2026"))
-        assertTrue(summary.contains("Swerve Modülü Montajı"))
-        assertTrue(summary.contains("LiPo 4S"))
-        assertFalse(summary.contains("Beta Robotics"))
     }
 
     @Test

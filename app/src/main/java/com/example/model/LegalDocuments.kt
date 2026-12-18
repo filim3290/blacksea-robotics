@@ -3,7 +3,6 @@ package com.example.model
 const val LEGAL_BUNDLE_VERSION = "2026.12.2"
 const val LEGAL_TERMS_VERSION = "2026.12.2"
 const val LEGAL_PRIVACY_VERSION = "2026.12.2"
-const val LEGAL_AI_NOTICE_VERSION = "2026.12.2"
 const val LEGAL_COMMUNITY_VERSION = "2026.12.2"
 const val LEGAL_EFFECTIVE_DATE = "2026-12-18"
 
@@ -24,12 +23,6 @@ enum class LegalDocumentType(
         title = "Gizlilik Politikası ve KVKK Aydınlatma Metni",
         shortLabel = "Gizlilik / KVKK",
         version = LEGAL_PRIVACY_VERSION
-    ),
-    AI_NOTICE(
-        firestoreDocType = "ai_notice",
-        title = "Yapay Zeka (Gemini) Kullanım Bilgilendirmesi",
-        shortLabel = "AI Bilgilendirmesi",
-        version = LEGAL_AI_NOTICE_VERSION
     ),
     COMMUNITY_RULES(
         firestoreDocType = "community_rules",
@@ -62,7 +55,6 @@ object LegalDocumentsRepository {
     val FIRST_USE_REQUIRED_DOCS = listOf(
         LegalDocumentType.TERMS_OF_USE,
         LegalDocumentType.PRIVACY_KVKK_NOTICE,
-        LegalDocumentType.AI_NOTICE,
         LegalDocumentType.COMMUNITY_RULES
     )
 
@@ -74,7 +66,7 @@ object LegalDocumentsRepository {
             sections = listOf(
                 LegalSection(
                     "Madde 1 — Taraflar ve Kapsam",
-                    "Bu Kullanım Koşulları, BlackSea Robotics Android uygulaması ('Uygulama') üzerinden sunulan çoklu takım çalışma alanları, görev yönetimi, robot laboratuvarı, envanter, takvim, sohbet, dosya paylaşımı ve yapay zeka asistanı hizmetlerinin kullanım şartlarını düzenler."
+                    "Bu Kullanım Koşulları, BlackSea Robotics Android uygulaması ('Uygulama') üzerinden sunulan çoklu takım çalışma alanları, görev yönetimi, robot laboratuvarı, envanter, takvim, sohbet ve dosya paylaşımı hizmetlerinin kullanım şartlarını düzenler."
                 ),
                 LegalSection(
                     "Madde 2 — Geliştirici ve İletişim Bilgisi",
@@ -137,71 +129,55 @@ object LegalDocumentsRepository {
                     "Takımların paylaştığı robotik tasarımlar, CAD dosyaları ve kaynak kodlar ilgili takımın sorumluluğundadır. Uygulama arayüzü ve platform bileşenleri ilgili hak sahiplerine aittir."
                 ),
                 LegalSection(
-                    "Madde 17 — Yapay Zeka Asistanı Kullanımı",
-                    "Uygulamadaki Yapay Zeka Asistanı Firebase AI Logic (Gemini) üzerinden mühendislik ve proje planlama desteği sunar. Ayrıntılar 'Yapay Zeka Kullanım Bilgilendirmesi' metninde yer alır."
-                ),
-                LegalSection(
-                    "Madde 18 — Yapay Zeka Sorumluluk Sınırı",
-                    "Yapay zeka çıktıları otomatik üretilir ve kesin mühendislik veya yarışma kuralı garantisi vermez. LiPo pil, güç elektroniği, motor sürücüsü, CNC/mekanik güvenlik ve yarışma uygunluğu kararları her zaman yetkili danışman ve takım üyeleri tarafından doğrulanmalıdır."
-                ),
-                LegalSection(
-                    "Madde 19 — Yapay Zeka Yanıt Bildirimi",
-                    "Hatalı, güvensiz veya uygunsuz görülen AI yanıtları sohbet balonunun üzerindeki bildirim düğmesiyle moderasyona iletilebilir."
-                ),
-                LegalSection(
-                    "Madde 20 — Bildirim Sistemi (FCM)",
+                    "Madde 17 — Bildirim Sistemi (FCM)",
                     "Uygulama görev, takvim, envanter, destek ve moderasyon bilgilendirmeleri için Firebase Cloud Messaging kullanır. Bildirim kategorileri Profil / Bildirim Ayarlarından yönetilebilir."
                 ),
                 LegalSection(
-                    "Madde 21 — Uygulama Bütünlüğü (App Check)",
-                    "Sunucu kaynaklarını ve AI hizmetlerini kötüye kullanıma karşı korumak için Firebase App Check cihaz/uygulama bütünlük doğrulaması uygulanır."
+                    "Madde 18 — Uygulama Güncellemeleri",
+                    "Profil ekranındaki güncelleme denetimi dağıtım kanalına göre Google Play Uygulama İçi Güncelleme servisini veya kamuya açık GitHub Releases sürüm bilgisini kontrol edebilir."
                 ),
                 LegalSection(
-                    "Madde 22 — Uygulama Güncellemeleri",
-                    "Profil ekranındaki güncelleme denetimi kamuya açık GitHub Releases meta verisini kontrol edebilir. Resmi dağıtım Google Play Store kurallarına tabidir."
-                ),
-                LegalSection(
-                    "Madde 23 — Hizmet Sürekliliği ve Değişiklikler",
+                    "Madde 19 — Hizmet Sürekliliği ve Değişiklikler",
                     "Platform teknik bakım, güvenlik iyileştirmesi veya altyapı güncellemeleri nedeniyle geçici kesintiler yaşayabilir; veri kaybına karşı kritik proje dosyalarının yedeklenmesi takımların sorumluluğundadır."
                 ),
                 LegalSection(
-                    "Madde 24 — Üçüncü Taraf Altyapı Hizmetleri",
-                    "Uygulama kimlik doğrulama, veritabanı, dosya depolama ve yapay zeka işleme için Google Firebase ve Google Cloud altyapısını kullanır."
+                    "Madde 20 — Üçüncü Taraf Altyapı Hizmetleri",
+                    "Uygulama kimlik doğrulama, veritabanı, dosya depolama ve bildirim iletimi için Google Firebase ve Google Cloud altyapısını kullanır. Uygulama içinde herhangi bir üçüncü taraf yapay zekâ servisine veri gönderilmez."
                 ),
                 LegalSection(
-                    "Madde 25 — Hesap Askıya Alma ve Fesih",
+                    "Madde 21 — Hesap Askıya Alma ve Fesih",
                     "Ağır veya tekrarlanan kural ihlallerinde hesap erişimi kalıcı veya geçici olarak kısıtlanabilir."
                 ),
                 LegalSection(
-                    "Madde 26 — Kullanıcı Tarafından Hesap Silme",
+                    "Madde 22 — Kullanıcı Tarafından Hesap Silme",
                     "Kullanıcılar diledikleri zaman Profil > Hesabımı Kalıcı Olarak Sil adımından veya web silme yönergesini izleyerek hesaplarını ve ilişkili verilerini kalıcı olarak silebilirler."
                 ),
                 LegalSection(
-                    "Madde 27 — Hukuki Kayıtların Saklanması",
+                    "Madde 23 — Hukuki Kayıtların Saklanması",
                     "İlk kullanım onay kayıtları (legal_consents) yalnızca kullanıcının kendi hesabı ve hukuki uyum ispatı için saklanır; hesap silindiğinde bu kayıtlar da temizlenir."
                 ),
                 LegalSection(
-                    "Madde 28 — Gizlilik Politikası ile Bütünlük",
+                    "Madde 24 — Gizlilik Politikası ile Bütünlük",
                     "Kişisel verilerin işlenmesine ilişkin tüm esaslar bu koşulların ayrılmaz parçası olan Gizlilik Politikası ve KVKK Aydınlatma Metni ile birlikte değerlendirilir."
                 ),
                 LegalSection(
-                    "Madde 29 — Koşullarda Güncelleme",
+                    "Madde 25 — Koşullarda Güncelleme",
                     "Kullanım Koşulları veya mevzuat gerekleri değiştiğinde sürüm numarası yükseltilir ve kullanıcıya yeniden onay ekranı sunulabilir."
                 ),
                 LegalSection(
-                    "Madde 30 — Mücbir Sebepler",
+                    "Madde 26 — Mücbir Sebepler",
                     "Doğal afet, internet omurga kesintisi, bulut sağlayıcı kesintisi veya yasal düzenlemeler gibi kontrol dışı hallerde hizmet aksamalarından sorumluluk doğmaz."
                 ),
                 LegalSection(
-                    "Madde 31 — Bölünebilirlik",
+                    "Madde 27 — Bölünebilirlik",
                     "Bu metnin herhangi bir hükmünün geçersiz sayılması diğer hükümlerin geçerliliğini etkilemez."
                 ),
                 LegalSection(
-                    "Madde 32 — Uygulanacak Hukuk ve Uyuşmazlık Çözümü",
+                    "Madde 28 — Uygulanacak Hukuk ve Uyuşmazlık Çözümü",
                     "Bu Kullanım Koşulları Türkiye Cumhuriyeti hukukuna tabidir. Uyuşmazlıklarda yetkili merci: [TAMAMLANACAK: yetkili mahkeme ve icra daireleri]."
                 ),
                 LegalSection(
-                    "Madde 33 — Yürürlük",
+                    "Madde 29 — Yürürlük",
                     "Kullanıcı 'Kabul Ediyorum ve Devam Et' düğmesine bastığında bu Kullanım Koşulları yürürlüğe girer. Sürüm: $LEGAL_TERMS_VERSION • Yürürlük Tarihi: $LEGAL_EFFECTIVE_DATE."
                 )
             )
@@ -233,92 +209,56 @@ object LegalDocumentsRepository {
                     "Uygulama içi bildirimleri cihazınıza ulaştırmak için Firebase Cloud Messaging (FCM) kayıt belirteci ve uygulama sürüm bilgisi users/{uid}/fcm_tokens altında tutulur; çıkış yaptığınızda veya hesabınızı sildiğinizde kaldırılır."
                 ),
                 LegalSection(
-                    "Madde 6 — Güvenlik ve Bütünlük Verileri (App Check)",
-                    "Yetkisiz istemci erişimlerini ve bot saldırılarını önlemek amacıyla Firebase App Check (Play Integrity / reCAPTCHA / geliştirme modunda debug sağlayıcısı) kullanılır."
-                ),
-                LegalSection(
-                    "Madde 7 — Yapay Zeka Veri İşleme İlkeleri",
-                    "Yapay Zeka Asistanı kullanıldığında, yalnızca sizin yazdığınız teknik istem ve opsiyonel görsel ile kimlikten arındırılmış takım özeti (e-posta, UID ve kişisel iletişim bilgileri hariç) yanıt üretmek için Firebase AI Logic (Gemini) servisine iletilir. Bu ekranda TCKN, telefon, ev adresi gibi kişisel veriler paylaşılmamalıdır."
-                ),
-                LegalSection(
-                    "Madde 8 — Hukuki Onay ve Aydınlatma Kayıtları",
+                    "Madde 6 — Hukuki Onay ve Aydınlatma Kayıtları",
                     "Kullanım Koşulları kabulü ve Aydınlatma Metni okundu onayı, yalnızca ilgili belge sürümü, tarih damgası, uygulama sürümü ve isteğe bağlı tercih durumu olarak legal_consents koleksiyonunda saklanır. IP adresi, IMEI, MAC adresi veya cihaz parmak izi toplanmaz."
                 ),
                 LegalSection(
-                    "Madde 9 — İsteğe Bağlı Tercih ve Zorunlu Olmayan Rıza İlkesi",
+                    "Madde 7 — İsteğe Bağlı Tercih ve Zorunlu Olmayan Rıza İlkesi",
                     "Aydınlatma Metninin okunması ve hizmetin temel çalışması için zorunlu olmayan isteğe bağlı tercih kutucuğu birbirinden ayrılmıştır. İsteğe bağlı tercihi işaretlemeden de uygulamayı kullanabilirsiniz."
                 ),
                 LegalSection(
-                    "Madde 10 — İşleme Amaçları",
-                    "Verileriniz yalnızca kimlik doğrulama, takım içi iş birliği, güvenlik moderasyonu, push bildirim iletimi, yapay zeka teknik destek yanıtı oluşturma ve yasal yükümlülüklerin yerine getirilmesi amaçlarıyla işlenir. Reklam veya profilleme amacıyla veri satışı yapılmaz."
+                    "Madde 8 — İşleme Amaçları",
+                    "Verileriniz yalnızca kimlik doğrulama, takım içi iş birliği, güvenlik moderasyonu, push bildirim iletimi ve yasal yükümlülüklerin yerine getirilmesi amaçlarıyla işlenir. Reklam, profilleme veya yapay zekâ model eğitimi amacıyla veri işlenmez ve satılmaz."
                 ),
                 LegalSection(
-                    "Madde 11 — KVKK m.5 ve m.6 Kapsamında Hukuki Sebepler",
+                    "Madde 9 — KVKK m.5 ve m.6 Kapsamında Hukuki Sebepler",
                     "Veriler; bir sözleşmenin/hizmet ilişkisinin kurulması ve ifası (KVKK m.5/2-c), veri sorumlusunun hukuki yükümlülüğü (m.5/2-ç), bir hakkın tesisi/kullanılması (m.5/2-e), temel hak ve özgürlüklere zarar vermemek kaydıyla meşru menfaat (m.5/2-f) ve açık rıza gerektiren hallerde açık rızaya (m.5/1) dayanılarak işlenir."
                 ),
                 LegalSection(
-                    "Madde 12 — Toplama Yöntemi",
+                    "Madde 10 — Toplama Yöntemi",
                     "Verileriniz uygulama arayüzündeki formlar, Google ile Giriş OAuth/OIDC akışı, seçtiğiniz dosyalar (Android Photo Picker / dosya seçici) ve Firebase istemci SDK'ları aracılığıyla elektronik ortamda toplanır."
                 ),
                 LegalSection(
-                    "Madde 13 — Verilerin Aktarılması ve Yurt Dışı Altyapı",
+                    "Madde 11 — Verilerin Aktarılması ve Yurt Dışı Altyapı",
                     "Altyapı hizmet sağlayıcısı Google Firebase / Google Cloud sunucuları Türkiye dışında bulunabileceğinden, KVKK m.9 çerçevesinde teknik hizmet sunumu için bulut aktarımı söz konusudur. Yalnızca aktif takım üyeleriniz kendi takım alanınızdaki ekip içi paylaşımları görebilir; platform reklam ortaklarıyla veri paylaşılmaz."
                 ),
                 LegalSection(
-                    "Madde 14 — Uygulama İçi İzinler",
+                    "Madde 12 — Uygulama İçi İzinler",
                     "Uygulama yalnızca gerekli en az izinle çalışır (Ağ/İnternet, Bildirim izni — yalnızca kullanıcı onaylarsa, Ses kaydı — yalnızca sesli mesaj kaydında izin istenirse). Medya seçiminde izin gerektirmeyen Android Photo Picker kullanılır."
                 ),
                 LegalSection(
-                    "Madde 15 — 18 Yaş Altı Öğrencilerin Verilerinin Korunması",
+                    "Madde 13 — 18 Yaş Altı Öğrencilerin Verilerinin Korunması",
                     "Öğrenci kullanıcıların yalnızca eğitim/yarışma takım iletişimi için gereken asgari bilgileri işlemeye özen gösterilir; okul takımlarında yetkili öğretmen/yönetici moderasyonu uygulanır."
                 ),
                 LegalSection(
-                    "Madde 16 — Saklama Süreleri",
+                    "Madde 14 — Saklama Süreleri",
                     "Veriler üyeliğiniz ve aktif hesabınız devam ettiği sürece veya yasal yükümlülüklerin gerektirdiği azami süre boyunca saklanır. Hesap silme işlemi uygulandığında kişisel hesap kayıtları temizlenir."
                 ),
                 LegalSection(
-                    "Madde 17 — Kendi Kendine Hesap Silme Hakkı",
+                    "Madde 15 — Kendi Kendine Hesap Silme Hakkı",
                     "Profil > Hesabımı Kalıcı Olarak Sil seçeneği ile Authentication hesabınız, profil belgeniz, takım üyelikleriniz, FCM belirteçleriniz, bildirimleriniz, destek kayıtlarınız, legal_consents kayıtlarınız ve Storage üzerindeki size ait dosyalar silinir."
                 ),
                 LegalSection(
-                    "Madde 18 — KVKK Madde 11 Kapsamındaki Haklarınız",
+                    "Madde 16 — KVKK Madde 11 Kapsamındaki Haklarınız",
                     "KVKK m.11 uyarınca kişisel verilerinizin işlenip işlenmediğini öğrenme, bilgi talep etme, işlenme amacını öğrenme, yurt içi/yurt dışı aktarılan üçüncü kişileri bilme, düzeltilmesini/silinmesini/yok edilmesini isteme ve kanuna aykırı işleme nedeniyle zararın giderilmesini talep etme haklarına sahipsiniz."
                 ),
                 LegalSection(
-                    "Madde 19 — Başvuru Yöntemi",
+                    "Madde 17 — Başvuru Yöntemi",
                     "KVKK kapsamındaki taleplerinizi uygulama içi Destek Merkezinden veya kayıtlı e-posta adresinizden [TAMAMLANACAK: resmi geliştirici destek e-posta adresi] adresine iletebilirsiniz."
                 ),
                 LegalSection(
-                    "Madde 20 — Yürürlük ve Değişiklikler",
+                    "Madde 18 — Yürürlük ve Değişiklikler",
                     "Bu aydınlatma metni güncellendiğinde yeni sürüm numarası ve tarihi ile yayınlanır. Sürüm: $LEGAL_PRIVACY_VERSION • Tarih: $LEGAL_EFFECTIVE_DATE."
-                )
-            )
-        )
-
-        LegalDocumentType.AI_NOTICE -> LegalDocumentContent(
-            type = type,
-            subtitle = "Firebase AI Logic (Gemini) Şeffaflık ve Güvenli Kullanım Bildirimi",
-            effectiveDate = LEGAL_EFFECTIVE_DATE,
-            sections = listOf(
-                LegalSection(
-                    "1. Nasıl Çalışır?",
-                    "Yapay Zeka Asistanı Firebase AI Logic ve Firebase App Check üzerinden Google Gemini modellerini (birincil: gemini-4-hydrogen, geçici yoğunluk/zaman aşımında otomatik yedek: gemini-3.5-flash-lite) kullanır. Uygulama içinde sabit veya sahte AI yanıtı üretilmez."
-                ),
-                LegalSection(
-                    "2. Hangi Bağlam Gönderilir?",
-                    "Sorunuzla birlikte yalnızca aktif takımınızın adı, yarışma alanı ve görev/proje/takvim/envanter özetini içeren kimliksiz bir teknik özet gönderilir. E-posta adresleri, telefon numaraları veya kullanıcı UID'leri AI bağlamına kesinlikle eklenmez."
-                ),
-                LegalSection(
-                    "3. Kişisel Veri Paylaşmama Uyarısı",
-                    "Lütfen yapay zeka sohbet alanına T.C. Kimlik Numarası, telefon numarası, ev adresi, okul numarası, şifre veya başkalarına ait özel veriler yazmayın ve kişisel fotoğraf yüklemeyin."
-                ),
-                LegalSection(
-                    "4. Mühendislik ve Güvenlik Sorumluluğu",
-                    "Üretilen kod, PID ayarı, elektronik devre önerisi veya mekanik hesaplamalar bilgilendirme amaçlıdır. Fiziksel test, LiPo batarya/güç güvenliği ve yarışma kuralları uygunluğu her zaman sorumlu takım ve mentor tarafından kontrol edilmelidir."
-                ),
-                LegalSection(
-                    "5. Yanlış veya Uygunsuz Yanıtları Bildirme",
-                    "Her AI yanıt balonunun üzerindeki 'AI Yanıtını Bildir' düğmesini kullanarak hatalı veya güvensiz çıktıları platform moderatörlerine bildirebilirsiniz."
                 )
             )
         )

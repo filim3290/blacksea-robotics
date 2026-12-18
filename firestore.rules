@@ -223,7 +223,7 @@ service cloud.firestore {
         (isOwn &&
          d.diff(r).affectedKeys().hasOnly([
            'legalBundleVersion', 'legalTermsVersion', 'legalPrivacyVersion',
-           'legalAiNoticeVersion', 'legalCommunityVersion', 'legalOptionalOptIn',
+           'legalCommunityVersion', 'legalOptionalOptIn',
            'legalConsentAcceptedAt', 'termsVersion', 'termsAcceptedAt',
            'privacyAcceptedAt', 'blockedUserIds', 'appVersionName',
            'appVersionCode', 'activeTeamId', 'updatedAt'
@@ -990,38 +990,6 @@ service cloud.firestore {
         (!('resolvedById' in request.resource.data) || (request.resource.data.resolvedById is string && request.resource.data.resolvedById.size() <= 128)) &&
         request.resource.data.updatedAt is timestamp &&
         request.resource.data.updatedAt <= request.time;
-      allow delete: if isPlatformAdmin();
-    }
-
-    // --- AI OUTPUT SAFETY REPORTS ---
-    match /ai_reports/{reportId} {
-      allow get: if isAuthenticated() && isValidId(reportId) && (
-        resource.data.reporterId == request.auth.uid || isPlatformAdmin()
-      );
-      allow list: if isAuthenticated() && (
-        resource.data.reporterId == request.auth.uid || isPlatformAdmin()
-      );
-      allow create: if isAuthenticated() &&
-        isValidId(reportId) &&
-        request.resource.data.keys().hasAll([
-          'teamId', 'reporterId', 'reason', 'promptPreview', 'responsePreview', 'status', 'createdAt'
-        ]) &&
-        request.resource.data.reporterId == request.auth.uid &&
-        request.resource.data.teamId is string &&
-        isValidId(request.resource.data.teamId) &&
-        request.resource.data.reason is string &&
-        request.resource.data.reason.size() > 0 &&
-        request.resource.data.reason.size() <= 120 &&
-        request.resource.data.promptPreview is string &&
-        request.resource.data.promptPreview.size() <= 500 &&
-        request.resource.data.responsePreview is string &&
-        request.resource.data.responsePreview.size() <= 1000 &&
-        request.resource.data.status == 'open' &&
-        request.resource.data.createdAt is timestamp &&
-        request.resource.data.createdAt <= request.time;
-      allow update: if isPlatformAdmin() &&
-        isValidId(reportId) &&
-        request.resource.data.status in ['open', 'reviewed', 'resolved'];
       allow delete: if isPlatformAdmin();
     }
 

@@ -2,7 +2,6 @@ package com.example
 
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
-import com.example.ai.validateAiAttachmentImage
 import com.example.data.BlackseaRepository
 import com.example.data.FileUploadResult
 import com.example.data.OperationType
@@ -20,8 +19,6 @@ import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
-import org.junit.Assert.assertNotNull
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -157,18 +154,6 @@ class SecurityAndFeatureUpgradeTest {
 
         val shared = SharedProjectFile(fileName = "arm.step", fileSize = 2L * 1024L * 1024L)
         assertEquals("2.0 MB", shared.getFormattedSize())
-    }
-
-    @Test
-    fun `validateAiAttachmentImage accepts valid images and rejects invalid types or sizes`() {
-        assertNull(validateAiAttachmentImage(1024L, "image/jpeg"))
-        assertNull(validateAiAttachmentImage(5L * 1024L * 1024L, "image/png"))
-        assertNull(validateAiAttachmentImage(-1L, "image/webp"))
-
-        assertNotNull(validateAiAttachmentImage(0L, "image/jpeg"))
-        assertNotNull(validateAiAttachmentImage((5L * 1024L * 1024L) + 1L, "image/jpeg"))
-        assertNotNull(validateAiAttachmentImage(1024L, "video/mp4"))
-        assertNotNull(validateAiAttachmentImage(1024L, "application/pdf"))
     }
 
     @Test

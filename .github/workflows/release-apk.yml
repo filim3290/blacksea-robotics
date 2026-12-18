@@ -131,30 +131,9 @@ jobs:
           PY
 
       - name: Prepare Secrets & Environment (.env)
-        env:
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          FIREBASE_APPCHECK_DEBUG_TOKEN: ${{ secrets.FIREBASE_APPCHECK_DEBUG_TOKEN }}
         run: |
-          python3 - <<'PY'
-          import os
-
-          def sanitize_for_properties(val: str) -> str:
-              val = val.replace("\r", "").replace("\n", "").strip()
-              if len(val) >= 2 and ((val[0] == '"' and val[-1] == '"') or (val[0] == "'" and val[-1] == "'")):
-                  val = val[1:-1].strip()
-              return val.replace("\\", "\\\\")
-
-          lines = []
-          for key in ("GEMINI_API_KEY", "FIREBASE_APPCHECK_DEBUG_TOKEN"):
-              cleaned = sanitize_for_properties(os.environ.get(key, ""))
-              if cleaned:
-                  lines.append(f"{key}={cleaned}")
-
-          with open(".env", "w", encoding="utf-8") as f:
-              if lines:
-                  f.write("\n".join(lines) + "\n")
-          print(f".env hazırlandı ({len(lines)} geçerli değişken eklendi).")
-          PY
+          : > .env
+          echo ".env hazırlandı (AI özelliği kaldırıldığı için ek AI değişkeni gerekmiyor)."
 
       - name: Setup Permanent Release Keystore
         env:
@@ -403,7 +382,7 @@ jobs:
           echo "default_web_client_id resource başarıyla doğrulandı: $VALUES_XML"
 
       - name: Build Release Android APK
-        run: ./gradlew :app:assembleRelease --no-daemon --stacktrace
+        run: ./gradlew :app:assembleRelease -PBSR_DISTRIBUTION=standalone --no-daemon --stacktrace
 
       - name: Locate, Verify APK & Rename
         id: find_apk

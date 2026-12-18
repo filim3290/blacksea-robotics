@@ -63,6 +63,9 @@ fun AppUpdatesCard(
     val ext = MaterialTheme.blackseaColors
     val scope = rememberCoroutineScope()
     val mgr = updateManager ?: remember { AppUpdateManager(context) }
+    val isPlayStoreInstall = remember(context) {
+        com.example.update.DistributionChannelResolver.isInstalledFromPlayStore(context)
+    }
 
     var isCheckingUpdate by remember { mutableStateOf(false) }
     var showHistoryDialog by remember { mutableStateOf(false) }
@@ -117,7 +120,11 @@ fun AppUpdatesCard(
             }
 
             Text(
-                text = updateStatusText ?: "Uygulama sürümünüzü buradan kontrol edebilir ve yenilikleri görüntüleyebilirsiniz.",
+                text = updateStatusText ?: if (isPlayStoreInstall) {
+                    "Güncellemeler Google Play uygulama içi güncelleme sistemiyle kontrol edilir."
+                } else {
+                    "Uygulama sürümünüzü buradan kontrol edebilir ve yenilikleri görüntüleyebilirsiniz."
+                },
                 fontSize = 12.sp,
                 color = if (latestAvailableRelease != null) ext.emeraldText else ext.textSecondary,
                 fontWeight = if (latestAvailableRelease != null) FontWeight.SemiBold else FontWeight.Normal
@@ -131,6 +138,22 @@ fun AppUpdatesCard(
             ) {
                 Button(
                     onClick = {
+                        if (isPlayStoreInstall) {
+                            onShowUpdateDialog(
+                                AppReleaseInfo(
+                                    tagName = "play-store",
+                                    versionName = mgr.getCurrentVersionName(),
+                                    versionCode = mgr.getCurrentVersionCode(),
+                                    title = "Google Play Güncelleme",
+                                    changelog = "",
+                                    publishedAt = "",
+                                    apkDownloadUrl = "",
+                                    apkFileName = "",
+                                    apkSize = 0L
+                                )
+                            )
+                            return@Button
+                        }
                         isCheckingUpdate = true
                         scope.launch {
                             val result = mgr.checkLatestReleaseDetailed(forceRefresh = true)
@@ -196,23 +219,25 @@ fun AppUpdatesCard(
                     }
                 }
 
-                OutlinedButton(
-                    onClick = {
-                        showHistoryDialog = true
-                        isLoadingHistory = true
-                        scope.launch {
-                            val res = mgr.fetchReleaseHistory()
-                            isLoadingHistory = false
-                            releaseHistory = res.getOrDefault(emptyList())
-                        }
-                    },
-                    modifier = Modifier
-                        .heightIn(min = 48.dp)
-                        .testTag("release_history_button"),
-                    shape = RoundedCornerShape(10.dp),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.onSurface)
-                ) {
-                    Text("Geçmiş", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                if (!isPlayStoreInstall) {
+                    OutlinedButton(
+                        onClick = {
+                            showHistoryDialog = true
+                            isLoadingHistory = true
+                            scope.launch {
+                                val res = mgr.fetchReleaseHistory()
+                                isLoadingHistory = false
+                                releaseHistory = res.getOrDefault(emptyList())
+                            }
+                        },
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("release_history_button"),
+                        shape = RoundedCornerShape(10.dp),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.onSurface)
+                    ) {
+                        Text("Geçmiş", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    }
                 }
             }
 
@@ -234,7 +259,7 @@ fun AppUpdatesCard(
                     Text("Güncelle (v${pendingRelease.versionName})", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 }
                 Text(
-                    text = "Doğrudan APK bağlantısı veya Google Play Store üzerinden güncelleyebilirsiniz.",
+                    text = "Güncelleme doğrudan uygulama içinden güvenli şekilde indirilir ve doğrulanır.",
                     fontSize = 11.sp,
                     color = ext.textSecondary
                 )

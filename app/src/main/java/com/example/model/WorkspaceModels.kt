@@ -406,21 +406,3 @@ data class TeamStatisticsSummary(
     val weeklyTaskTrend: List<Pair<String, Int>> = emptyList(), // Day label -> created/completed actions
     val memberContributions: List<MemberContributionStat> = emptyList()
 )
-
-// =========================================================
-// AI ASİSTAN TASLAK AKSİYON MODELİ
-// =========================================================
-
-data class AiDraftAction(
-    val kind: String = "none", // "none", "task", "calendar_event", "robot_project"
-    val title: String = "",
-    val description: String = "",
-    val subTeam: String = TeamType.GENERAL.displayName,
-    val priority: String = TeamTaskPriority.NORMAL,
-    val dueDateText: String = "",
-    val eventType: String = CalendarEventType.MEETING,
-    val location: String = "",
-    val projectCategory: String = "FRC / TEKNOFEST"
-) {
-    fun hasActionableDraft(): Boolean = kind != "none" && title.isNotBlank()
-}

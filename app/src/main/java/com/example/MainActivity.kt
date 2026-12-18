@@ -49,7 +49,6 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import com.example.ai.configureAppCheck
 import com.example.data.BlackseaRepository
 import com.example.data.UserProfileLoadState
 import com.example.model.UserStatus
@@ -89,7 +88,6 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        configureAppCheck(this, intent)
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.auto(
                 android.graphics.Color.TRANSPARENT,
@@ -171,6 +169,9 @@ fun AppContent(
     var hasPromptedNotificationPermission by rememberSaveable { mutableStateOf(false) }
 
     val updateManager = remember { AppUpdateManager(context) }
+    val isPlayStoreInstall = remember(context) {
+        com.example.update.DistributionChannelResolver.isInstalledFromPlayStore(context)
+    }
     val updateCheckMutex = remember { Mutex() }
     var availableUpdate by remember { mutableStateOf<AppReleaseInfo?>(null) }
     var inAppLatestUpdate by remember { mutableStateOf<AppReleaseInfo?>(null) }
@@ -234,6 +235,22 @@ fun AppContent(
         notifyOs: Boolean = true,
         openDialogRegardlessOfSignature: Boolean = false
     ) {
+        if (isPlayStoreInstall) {
+            if (openDialogRegardlessOfSignature) {
+                availableUpdate = AppReleaseInfo(
+                    tagName = "play-store",
+                    versionName = updateManager.getCurrentVersionName(),
+                    versionCode = updateManager.getCurrentVersionCode(),
+                    title = "Google Play Güncelleme",
+                    changelog = "",
+                    publishedAt = "",
+                    apkDownloadUrl = "",
+                    apkFileName = "",
+                    apkSize = 0L
+                )
+            }
+            return
+        }
         updateCheckMutex.withLock {
             val result = updateManager.checkLatestReleaseDetailed(forceRefresh = forceRefresh)
             if (result is UpdateCheckResult.UpdateAvailable) {
@@ -291,8 +308,9 @@ fun AppContent(
         }
     }
 
-    // Collect real-time release discoveries from coordinator loop immediately
-    LaunchedEffect(Unit) {
+    // Collect real-time release discoveries from coordinator loop immediately (standalone APK mode only)
+    LaunchedEffect(isPlayStoreInstall) {
+        if (isPlayStoreInstall) return@LaunchedEffect
         RealtimeNotificationService.liveDiscoveredUpdates.collect { discovered ->
             if (!updateManager.isUpdateAlreadyInstalled(discovered.versionCode, discovered.versionName)) {
                 val current = githubLatestUpdate
@@ -306,10 +324,11 @@ fun AppContent(
         }
     }
 
-    // Check updates on app launch and listen to Firestore real-time updates
-    LaunchedEffect(Unit) {
+    // Check updates on app launch and listen to Firestore real-time updates (standalone APK mode only)
+    LaunchedEffect(isPlayStoreInstall) {
         TeamNotificationDispatcher.cleanupLegacyRealtimeSyncArtifacts(context)
         BackgroundNotificationWorker.schedulePeriodicSync(context)
+        if (isPlayStoreInstall) return@LaunchedEffect
         performUpdateCheckAndNotify(forceRefresh = true, notifyOs = true)
 
         // Real-time listener for Firestore app_config/latest_update

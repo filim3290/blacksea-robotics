@@ -53,7 +53,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.automirrored.filled.Assignment
-import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.FolderCopy
 import androidx.compose.material.icons.filled.Gavel
@@ -139,11 +138,13 @@ import com.example.model.UserStatus
 import com.example.model.withTeamContext
 import androidx.credentials.CredentialManager
 import com.example.BuildConfig
+import com.example.ui.components.ApkDownloadStatusBanner
 import com.example.ui.components.BlackseaLogo
 import com.example.ui.components.FirstUseLegalConsentGateScreen
 import com.example.ui.components.TeamLogoBadge
 import com.example.ui.components.TeamModerationWarningScreen
 import com.example.ui.components.parseTeamColor
+import com.example.update.DistributionChannelResolver
 import com.example.ui.screens.AdminScreen
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.MaterialsScreen
@@ -753,7 +754,7 @@ fun MainScreen(
                         )
                     }
 
-                    Box(
+                    Column(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxHeight()
@@ -761,6 +762,13 @@ fun MainScreen(
                             .navigationBarsPadding()
                             .consumeWindowInsets(WindowInsets.navigationBars)
                     ) {
+                        val isPlayStoreWide = remember(context) {
+                            DistributionChannelResolver.isInstalledFromPlayStore(context)
+                        }
+                        if (!isPlayStoreWide) {
+                            ApkDownloadStatusBanner(onOpenDialog = onShowUpdateDialog)
+                        }
+                        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                         if (isWorkspaceBlockedView && resolvedTeam != null) {
                             TeamModerationWarningScreen(
                                 team = resolvedTeam,
@@ -821,6 +829,7 @@ fun MainScreen(
                                 onSignOut = onSignOut,
                                 onAccountDeleted = onAccountDeleted
                             )
+                        }
                         }
                     }
                 }
@@ -887,22 +896,6 @@ fun MainScreen(
                                     horizontalArrangement = Arrangement.spacedBy(2.dp),
                                     modifier = Modifier.padding(end = 6.dp)
                                 ) {
-                                    if (resolvedTeam != null && !resolvedTeam.isWorkspaceBlocked()) {
-                                        IconButton(
-                                            onClick = {
-                                                workspaceInitialSection = "ai"
-                                                currentTab = NavItem.WORKSPACE
-                                            },
-                                            modifier = Modifier.testTag("top_bar_workspace_ai_button")
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Default.AutoAwesome,
-                                                contentDescription = "Atölye ve AI Asistan",
-                                                tint = if (currentTab == NavItem.WORKSPACE) ext.accentBlue else ext.textMuted
-                                            )
-                                        }
-                                    }
-
                                     IconButton(
                                         onClick = { showNotificationsDialog = true },
                                         modifier = Modifier.testTag("top_bar_notifications_button")
@@ -1057,12 +1050,19 @@ fun MainScreen(
                         }
                     }
                 ) { innerPadding ->
-                    Box(
+                    Column(
                         modifier = Modifier
                             .fillMaxSize()
                             .padding(innerPadding)
                             .consumeWindowInsets(innerPadding)
                     ) {
+                        val isPlayStoreMobile = remember(context) {
+                            DistributionChannelResolver.isInstalledFromPlayStore(context)
+                        }
+                        if (!isPlayStoreMobile) {
+                            ApkDownloadStatusBanner(onOpenDialog = onShowUpdateDialog)
+                        }
+                        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                         if (isWorkspaceBlockedView && resolvedTeam != null) {
                             TeamModerationWarningScreen(
                                 team = resolvedTeam,
@@ -1123,6 +1123,7 @@ fun MainScreen(
                                 onSignOut = onSignOut,
                                 onAccountDeleted = onAccountDeleted
                             )
+                        }
                         }
                     }
                 }

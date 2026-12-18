@@ -116,8 +116,7 @@ enum class AdminSection(val key: String, val label: String) {
     PLATFORM_APPLICATIONS("applications", "Başvurular"),
     PLATFORM_TEAMS("teams", "Takımlar"),
     PLATFORM_USERS("users", "Kullanıcılar"),
-    PLATFORM_SUPPORT("support", "Destek"),
-    PLATFORM_AI_REPORTS("ai_reports", "AI Raporları")
+    PLATFORM_SUPPORT("support", "Destek")
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -171,10 +170,6 @@ fun AdminScreen(
     }.collectAsState(initial = emptyList())
     val allSupportTicketsForAdmin by remember(isPlatformAdmin) {
         if (isPlatformAdmin) repository.observeAllSupportTickets(PLATFORM_MAIN_TEAM_ID)
-        else flowOf(emptyList())
-    }.collectAsState(initial = emptyList())
-    val aiReports by remember(isPlatformAdmin) {
-        if (isPlatformAdmin) repository.observeAiReports()
         else flowOf(emptyList())
     }.collectAsState(initial = emptyList())
     val ugcReports by remember(activeTeamId, isPlatformAdmin) {
@@ -257,7 +252,6 @@ fun AdminScreen(
                 if (activeTeam == null) {
                     add(AdminSection.MODERATION)
                 }
-                add(AdminSection.PLATFORM_AI_REPORTS)
             }
         }
     }
@@ -379,7 +373,6 @@ fun AdminScreen(
                             AdminSection.PLATFORM_TEAMS -> " (${allPlatformTeamsForAdmin.size})"
                             AdminSection.PLATFORM_USERS -> " (${allPlatformUsersForAdmin.size})"
                             AdminSection.PLATFORM_SUPPORT -> if (openSupportCountForAdmin > 0) " ($openSupportCountForAdmin)" else ""
-                            AdminSection.PLATFORM_AI_REPORTS -> if (aiReports.isNotEmpty()) " (${aiReports.size})" else ""
                             else -> ""
                         }
                         Text(
@@ -1165,10 +1158,6 @@ fun AdminScreen(
                         teamId = PLATFORM_MAIN_TEAM_ID,
                         teamName = "BlackSea Robotics"
                     )
-                }
-
-                AdminSection.PLATFORM_AI_REPORTS -> {
-                    AiReportsAdminTab(reports = aiReports)
                 }
             }
         }

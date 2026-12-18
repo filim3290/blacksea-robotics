@@ -179,7 +179,6 @@ enum class TeamLogoPreset(val key: String, val label: String) {
     BSR_PHOENIX("bsr_phoenix", "BlackSea Phoenix"),
     ROCKET("rocket", "Roket / TEKNOFEST"),
     DRONE("drone", "İHA / Drone"),
-    AI_BRAIN("ai_brain", "Yapay Zeka"),
     GEAR("gear", "Mekanik / Robot"),
     BOLT("bolt", "Elektronik / Enerji"),
     CIRCUIT("circuit", "Yazılım / Devre"),
@@ -471,7 +470,6 @@ data class UserProfile(
         legalBundleVersion == LEGAL_BUNDLE_VERSION &&
             legalTermsVersion == LEGAL_TERMS_VERSION &&
             legalPrivacyVersion == LEGAL_PRIVACY_VERSION &&
-            legalAiNoticeVersion == LEGAL_AI_NOTICE_VERSION &&
             legalCommunityVersion == LEGAL_COMMUNITY_VERSION &&
             legalConsentAcceptedAt != null
 
@@ -1040,17 +1038,3 @@ data class UgcReport(
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
-
-@Keep
-@IgnoreExtraProperties
-data class AiResponseReport(
-    @DocumentId val id: String = "",
-    val teamId: String = PLATFORM_MAIN_TEAM_ID,
-    val reporterId: String = "",
-    val reason: String = "",
-    val promptPreview: String = "",
-    val responsePreview: String = "",
-    val status: String = "open",
-    @ServerTimestamp val createdAt: Timestamp? = null
-)
-

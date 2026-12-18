@@ -27,7 +27,6 @@ import androidx.compose.material.icons.automirrored.filled.Assignment
 import androidx.compose.material.icons.filled.AddCircleOutline
 import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.Analytics
-import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.ChatBubble
@@ -391,16 +390,6 @@ fun HomeScreen(
                             .weight(1f)
                             .clickable { onNavigateToWorkspace("stats") }
                             .testTag("home_module_stats")
-                    )
-                    QuickStatCard(
-                        title = "Gemini AI",
-                        count = "Asistan",
-                        icon = Icons.Default.AutoAwesome,
-                        color = ext.accentBlue,
-                        modifier = Modifier
-                            .weight(1f)
-                            .clickable { onNavigateToWorkspace("ai") }
-                            .testTag("home_module_ai")
                     )
                 }
             }

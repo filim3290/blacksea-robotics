@@ -41,7 +41,6 @@ import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Handshake
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Memory
-import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.RocketLaunch
 import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.Security
@@ -132,7 +131,6 @@ fun teamLogoPresetIcon(logoKey: String): ImageVector {
         TeamLogoPreset.BSR_PHOENIX -> Icons.Default.Shield
         TeamLogoPreset.ROCKET -> Icons.Default.RocketLaunch
         TeamLogoPreset.DRONE -> Icons.Default.Flight
-        TeamLogoPreset.AI_BRAIN -> Icons.Default.Psychology
         TeamLogoPreset.GEAR -> Icons.Default.Engineering
         TeamLogoPreset.BOLT -> Icons.Default.ElectricBolt
         TeamLogoPreset.CIRCUIT -> Icons.Default.Memory

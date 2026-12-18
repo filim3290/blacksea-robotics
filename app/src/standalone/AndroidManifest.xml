@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Only merged into standalone GitHub Release APK builds (-PBSR_DISTRIBUTION=standalone).
+         Never included in default Google Play Store / Creator Program builds. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+</manifest>

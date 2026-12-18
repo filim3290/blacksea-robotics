@@ -94,11 +94,74 @@ class AppUpdateManager(private val context: Context) {
             if (bytes <= 0L) return ""
             val mb = bytes / (1024.0 * 1024.0)
             return if (mb >= 1.0) {
-                String.format(java.util.Locale("tr", "TR"), "%.1f MB", mb)
+                String.format(java.util.Locale.forLanguageTag("tr-TR"), "%.1f MB", mb)
             } else {
                 val kb = (bytes / 1024.0).coerceAtLeast(1.0)
-                String.format(java.util.Locale("tr", "TR"), "%.0f KB", kb)
+                String.format(java.util.Locale.forLanguageTag("tr-TR"), "%.0f KB", kb)
             }
+        }
+
+        private val KNOWN_ABI_TOKENS = listOf("arm64-v8a", "armeabi-v7a", "x86_64", "x86")
+
+        internal data class SelectedApkAsset(
+            val name: String,
+            val downloadUrl: String,
+            val size: Long
+        )
+
+        /**
+         * Strictly selects the best valid signed HTTPS APK asset matching the device ABI.
+         * Rejects .aab, source .zip/.tar.gz, unsigned APKs, unuploaded drafts, and non-HTTPS URLs.
+         */
+        internal fun selectBestApkAsset(
+            assets: JSONArray,
+            supportedAbis: Array<String> = Build.SUPPORTED_ABIS ?: emptyArray()
+        ): SelectedApkAsset? {
+            val candidates = mutableListOf<SelectedApkAsset>()
+            for (i in 0 until assets.length()) {
+                val asset = assets.optJSONObject(i) ?: continue
+                val assetName = asset.optString("name", "").trim()
+                val lowerName = assetName.lowercase(java.util.Locale.ROOT)
+                val downloadUrl = asset.optString("browser_download_url", "").trim()
+                val assetState = asset.optString("state", "uploaded")
+
+                val isApkFile = lowerName.endsWith(".apk")
+                val isForbiddenArchive = lowerName.endsWith(".aab") ||
+                    lowerName.endsWith(".zip") ||
+                    lowerName.endsWith(".tar.gz")
+                val isUploaded = assetState.equals("uploaded", ignoreCase = true) || assetState.isBlank()
+                val isUnsigned = lowerName.contains("unsigned")
+                val isHttps = downloadUrl.startsWith("https://", ignoreCase = true)
+
+                if (isApkFile && !isForbiddenArchive && isUploaded && !isUnsigned && isHttps) {
+                    candidates.add(
+                        SelectedApkAsset(
+                            name = assetName,
+                            downloadUrl = downloadUrl,
+                            size = asset.optLong("size", 0L)
+                        )
+                    )
+                }
+            }
+            if (candidates.isEmpty()) return null
+            if (candidates.size == 1) return candidates.first()
+
+            // Prefer explicit universal APK or ABI-agnostic APK
+            val universal = candidates.firstOrNull { candidate ->
+                val lower = candidate.name.lowercase(java.util.Locale.ROOT)
+                lower.contains("universal") || KNOWN_ABI_TOKENS.none { abi -> lower.contains(abi) }
+            }
+            if (universal != null) return universal
+
+            // Otherwise pick the highest-priority ABI supported by this device
+            for (abi in supportedAbis) {
+                val abiLower = abi.lowercase(java.util.Locale.ROOT)
+                val matched = candidates.firstOrNull {
+                    it.name.lowercase(java.util.Locale.ROOT).contains(abiLower)
+                }
+                if (matched != null) return matched
+            }
+            return candidates.first()
         }
 
         fun hasNumericSemver(version: String): Boolean {
@@ -717,13 +780,13 @@ class AppUpdateManager(private val context: Context) {
         val currentCode = getCurrentVersionCode()
         val currentName = getCurrentVersionName()
 
-        // 1. Check short 2-minute cache if not forcing a fresh check
+        // 1. Check 5-minute cache if not forcing a fresh check (respects GitHub API rate limits)
         val now = System.currentTimeMillis()
         val lastCheckTime = prefs.getLong("last_check_timestamp", 0L)
         val cachedReleaseJson = prefs.getString("cached_release_json", null)
         val cachedEtag = prefs.getString("cached_release_etag", null)
 
-        if (!forceRefresh && cachedReleaseJson != null && (now - lastCheckTime) < TimeUnit.MINUTES.toMillis(2)) {
+        if (!forceRefresh && cachedReleaseJson != null && (now - lastCheckTime) < TimeUnit.MINUTES.toMillis(5)) {
             try {
                 val parsed = parseRelease(JSONObject(cachedReleaseJson))
                 if (parsed != null) {
@@ -980,26 +1043,10 @@ class AppUpdateManager(private val context: Context) {
         val publishedAt = json.optString("published_at", "")
 
         val assets = json.optJSONArray("assets") ?: JSONArray()
-        var apkUrl = ""
-        var apkFileName = ""
-        var apkSize = 0L
-
-        for (i in 0 until assets.length()) {
-            val asset = assets.getJSONObject(i)
-            val assetName = asset.optString("name", "").trim()
-            val downloadUrl = asset.optString("browser_download_url", "").trim()
-            val assetState = asset.optString("state", "uploaded")
-            val isApkFile = assetName.endsWith(".apk", ignoreCase = true)
-            val isUploaded = assetState.equals("uploaded", ignoreCase = true) || assetState.isBlank()
-            val isUnsigned = assetName.contains("unsigned", ignoreCase = true)
-
-            if (isApkFile && isUploaded && !isUnsigned && downloadUrl.startsWith("https://")) {
-                apkUrl = downloadUrl
-                apkFileName = assetName
-                apkSize = asset.optLong("size", 0L)
-                break
-            }
-        }
+        val selectedAsset = selectBestApkAsset(assets)
+        val apkUrl = selectedAsset?.downloadUrl.orEmpty()
+        val apkFileName = selectedAsset?.name.orEmpty()
+        val apkSize = selectedAsset?.size ?: 0L
 
         // Parse explicit integer versionCode from release body (supports "versionCode: 6" AND legacy "**Sürüm Kodu (versionCode):** 5")
         var versionCode = 0
@@ -1253,6 +1300,107 @@ class AppUpdateManager(private val context: Context) {
         }
     }
 
+    /**
+     * Full cryptographic & manifest security verification executed before showing "Kuruluma Geç".
+     * Never invents missing SHA-256 values and never allows corrupt/mismatched APKs to install.
+     */
+    fun verifyDownloadedApk(
+        apkFile: File,
+        releaseInfo: AppReleaseInfo
+    ): ApkVerificationResult {
+        val failMsg = "İndirilen dosyanın güvenlik kontrolü tamamlanamadı. Kurulum başlatılmadı."
+
+        if (!releaseInfo.apkDownloadUrl.trim().startsWith("https://", ignoreCase = true)) {
+            return ApkVerificationResult.Invalid("NON_HTTPS_URL", failMsg)
+        }
+        if (!apkFile.exists() || apkFile.length() < MIN_VALID_APK_BYTES) {
+            return ApkVerificationResult.Invalid("FILE_TOO_SMALL", failMsg)
+        }
+        if (releaseInfo.apkSize > 0L && apkFile.length() < releaseInfo.apkSize) {
+            return ApkVerificationResult.Invalid("FILE_INCOMPLETE", failMsg)
+        }
+
+        // ZIP / APK magic bytes (PK\x03\x04)
+        try {
+            val magic = ByteArray(4)
+            FileInputStream(apkFile).use { fis ->
+                val n = fis.read(magic)
+                if (n < 4 ||
+                    magic[0] != 0x50.toByte() ||
+                    magic[1] != 0x4B.toByte() ||
+                    magic[2] != 0x03.toByte() ||
+                    magic[3] != 0x04.toByte()
+                ) {
+                    return ApkVerificationResult.Invalid("INVALID_ZIP_MAGIC", failMsg)
+                }
+            }
+        } catch (_: Exception) {
+            return ApkVerificationResult.Invalid("MAGIC_READ_ERROR", failMsg)
+        }
+
+        // SHA-256 checksum verification (only when published by release metadata)
+        val computedSha = try {
+            calculateFileSha256(apkFile)
+        } catch (_: Exception) {
+            return ApkVerificationResult.Invalid("SHA256_ERROR", failMsg)
+        }
+        val shaExpected = releaseInfo.expectedSha256.trim()
+        val shaChecked = shaExpected.isNotBlank()
+        if (shaChecked && !computedSha.equals(shaExpected, ignoreCase = true)) {
+            logDebugError(TAG, "SHA-256 mismatch! Expected=$shaExpected, Actual=$computedSha")
+            return ApkVerificationResult.Invalid("SHA256_MISMATCH", failMsg)
+        }
+
+        // Parse manifest & signing certificates
+        val archiveInfo = getArchivePackageInfo(apkFile)
+            ?: return ApkVerificationResult.Invalid("ARCHIVE_PARSE_FAILED", failMsg)
+
+        if (archiveInfo.packageName != context.packageName) {
+            logDebugError(TAG, "Package mismatch: expected=${context.packageName}, got=${archiveInfo.packageName}")
+            return ApkVerificationResult.Invalid("PACKAGE_MISMATCH", failMsg)
+        }
+
+        val downloadedVCode = getLongVersionCodeCompat(archiveInfo)
+        val currentVCode = getCurrentVersionCode().toLong()
+        if (downloadedVCode <= currentVCode) {
+            logDebugError(TAG, "Version code downgrade/equal: downloaded=$downloadedVCode, current=$currentVCode")
+            return ApkVerificationResult.Invalid("VERSION_CODE_NOT_NEWER", failMsg)
+        }
+
+        val installedCerts = getInstalledSigningCertSha256()
+        val downloadedCerts = extractSigningSha256(archiveInfo)
+        val expectedCert = releaseInfo.expectedCertSha256.trim()
+
+        if (expectedCert.isNotBlank() && downloadedCerts.isNotEmpty() &&
+            downloadedCerts.none { it.equals(expectedCert, ignoreCase = true) }
+        ) {
+            return ApkVerificationResult.Invalid(
+                "CERT_METADATA_MISMATCH",
+                "İndirilen dosyanın güvenlik kontrolü tamamlanamadı. İmza sertifikası doğrulanamadığı için kurulum başlatılmadı."
+            )
+        }
+
+        if (installedCerts.isNotEmpty() && downloadedCerts.isNotEmpty() &&
+            installedCerts.intersect(downloadedCerts).isEmpty()
+        ) {
+            return ApkVerificationResult.Invalid(
+                "CERT_INSTALLED_MISMATCH",
+                "İndirilen dosyanın güvenlik kontrolü tamamlanamadı. İmza sertifikası mevcut kurulumla eşleşmediği için kurulum başlatılmadı."
+            )
+        }
+
+        return ApkVerificationResult.Valid(
+            file = apkFile,
+            fileName = apkFile.name,
+            fileSize = apkFile.length(),
+            packageName = archiveInfo.packageName,
+            versionCode = downloadedVCode,
+            sha256Checked = shaChecked,
+            sha256Actual = computedSha,
+            signatureVerified = downloadedCerts.isNotEmpty()
+        )
+    }
+
     private fun calculateFileSha256(file: File): String {
         val digest = MessageDigest.getInstance("SHA-256")
         FileInputStream(file).use { fis ->
@@ -1305,23 +1453,6 @@ class AppUpdateManager(private val context: Context) {
             apkUrl
         } else {
             getReleaseNotesUrl(releaseInfo.tagName)
-        }
-    }
-
-    /**
-     * Zero-permission direct APK download via the system browser/downloader (Creator Program compliant).
-     */
-    fun openDirectApkDownload(releaseInfo: AppReleaseInfo): Boolean {
-        val targetUrl = getDirectDownloadUrl(releaseInfo)
-        return try {
-            val downloadIntent = Intent(Intent.ACTION_VIEW, Uri.parse(targetUrl)).apply {
-                flags = Intent.FLAG_ACTIVITY_NEW_TASK
-            }
-            context.startActivity(downloadIntent)
-            true
-        } catch (e: Exception) {
-            logDebugError(TAG, "Failed to open direct APK download URL: $targetUrl", e)
-            false
         }
     }
 

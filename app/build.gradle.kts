@@ -19,6 +19,11 @@ android {
     versionCode = System.getenv("CI_VERSION_CODE")?.toIntOrNull() ?: 13
     versionName = System.getenv("CI_VERSION_NAME")?.takeIf { it.isNotBlank() } ?: "1.0.12"
 
+    val isStandaloneDistribution =
+      (project.findProperty("BSR_DISTRIBUTION")?.toString()?.equals("standalone", ignoreCase = true) == true) ||
+        (System.getenv("BSR_DISTRIBUTION")?.equals("standalone", ignoreCase = true) == true)
+    buildConfigField("Boolean", "IS_STANDALONE_DISTRIBUTION", isStandaloneDistribution.toString())
+
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
 
@@ -87,6 +92,18 @@ android {
   }
 }
 
+val isStandaloneBuild =
+  (project.findProperty("BSR_DISTRIBUTION")?.toString()?.equals("standalone", ignoreCase = true) == true) ||
+    (System.getenv("BSR_DISTRIBUTION")?.equals("standalone", ignoreCase = true) == true)
+
+androidComponents {
+  onVariants { variant ->
+    if (isStandaloneBuild) {
+      variant.sources.manifests.addStaticManifestFile("src/standalone/AndroidManifest.xml")
+    }
+  }
+}
+
 // Configure the Secrets Gradle Plugin to use .env and .env.example files
 // to match the convention used in Web projects.
 secrets {
@@ -127,8 +144,10 @@ dependencies {
   implementation(libs.androidx.media3.exoplayer)
   implementation(libs.androidx.media3.ui)
   implementation(libs.androidx.work.runtime.ktx)
+  implementation(libs.play.app.update)
+  implementation(libs.play.app.update.ktx)
   // implementation(libs.converter.moshi)
-  implementation(libs.firebase.ai)
+  // implementation(libs.firebase.ai)
   implementation(libs.firebase.firestore)
   implementation(libs.firebase.storage)
   implementation(libs.firebase.auth)
@@ -136,8 +155,8 @@ dependencies {
   implementation(libs.androidx.credentials)
   implementation(libs.androidx.credentials.play.services)
   implementation(libs.googleid)
-  implementation(libs.firebase.appcheck.recaptcha)
-  implementation(libs.firebase.appcheck.debug)
+  // implementation(libs.firebase.appcheck.recaptcha)
+  // implementation(libs.firebase.appcheck.debug)
   implementation(libs.kotlinx.coroutines.android)
   implementation(libs.kotlinx.coroutines.core)
   // implementation(libs.logging.interceptor)
