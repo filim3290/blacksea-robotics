@@ -233,6 +233,11 @@ fun AppUpdatesCard(
                     Spacer(modifier = Modifier.width(6.dp))
                     Text("Güncelle (v${pendingRelease.versionName})", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 }
+                Text(
+                    text = "Doğrudan APK bağlantısı veya Google Play Store üzerinden güncelleyebilirsiniz.",
+                    fontSize = 11.sp,
+                    color = ext.textSecondary
+                )
             }
         }
     }
@@ -293,6 +298,30 @@ fun AppUpdatesCard(
                                     }
                                     Spacer(modifier = Modifier.height(4.dp))
                                     Text(text = item.changelog, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    if (item.versionCode != mgr.getCurrentVersionCode() &&
+                                        (item.apkDownloadUrl.isNotBlank() || item.tagName.isNotBlank())
+                                    ) {
+                                        Spacer(modifier = Modifier.height(6.dp))
+                                        TextButton(
+                                            onClick = {
+                                                val opened = mgr.openDirectApkDownload(item)
+                                                if (!opened) {
+                                                    Toast.makeText(context, "İndirme bağlantısı açılamadı.", Toast.LENGTH_SHORT).show()
+                                                }
+                                            },
+                                            modifier = Modifier
+                                                .heightIn(min = 48.dp)
+                                                .testTag("history_download_apk_button")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Download,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text("APK İndir", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                        }
+                                    }
                                 }
                             }
                         }

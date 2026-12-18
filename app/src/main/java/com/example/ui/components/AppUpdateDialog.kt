@@ -25,6 +25,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.RocketLaunch
 import androidx.compose.material.icons.filled.Shop
 import androidx.compose.material3.Button
@@ -38,6 +39,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -55,8 +57,8 @@ import com.example.update.AppReleaseInfo
 import com.example.update.AppUpdateManager
 
 /**
- * Play Store compliant update dialog: routes all updates exclusively through Google Play
- * and optionally displays browser release notes without side-loading APKs.
+ * Dual update dialog supporting both direct GitHub Release APK download (zero-permission
+ * browser Intent.ACTION_VIEW) and Google Play Store updates without REQUEST_INSTALL_PACKAGES.
  */
 @Composable
 fun AppUpdateDialog(
@@ -66,6 +68,10 @@ fun AppUpdateDialog(
 ) {
     val context = LocalContext.current
     val ext = MaterialTheme.blackseaColors
+    val formattedSize = remember(releaseInfo.apkSize) { AppUpdateManager.formatApkSize(releaseInfo.apkSize) }
+    val isSignatureCompatible = remember(releaseInfo.expectedCertSha256) {
+        updateManager.isReleaseSignatureCompatible(releaseInfo)
+    }
 
     Dialog(
         onDismissRequest = {
@@ -232,7 +238,7 @@ fun AppUpdateDialog(
 
                 if (releaseInfo.isForceUpdate) {
                     Text(
-                        text = "Uygulamayı güvenle kullanmaya devam edebilmek için Google Play Store üzerinden en güncel sürüme geçmeniz gerekir.",
+                        text = "Uygulamayı güvenle kullanmaya devam edebilmek için doğrudan APK bağlantısı veya Google Play Store üzerinden en güncel sürüme geçmeniz gerekir.",
                         fontSize = 12.sp,
                         color = ext.dangerText,
                         textAlign = TextAlign.Center,
@@ -241,18 +247,64 @@ fun AppUpdateDialog(
                     Spacer(modifier = Modifier.height(12.dp))
                 }
 
+                if (!isSignatureCompatible) {
+                    Text(
+                        text = "Not: Mevcut kurulumun imzası farklıysa güncellemeden önce eski sürümü kaldırmanız gerekebilir.",
+                        fontSize = 11.sp,
+                        color = ext.amberText,
+                        textAlign = TextAlign.Center,
+                        lineHeight = 15.sp
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                }
+
                 Button(
-                    onClick = { updateManager.openPlayStoreListing() },
+                    onClick = {
+                        val opened = updateManager.openDirectApkDownload(releaseInfo)
+                        if (!opened) {
+                            Toast.makeText(context, "İndirme bağlantısı açılamadı.", Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("direct_apk_download_button"),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = ElectricBlue, contentColor = Color.White)
+                ) {
+                    Icon(imageVector = Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = if (formattedSize.isNotBlank()) "Doğrudan APK İndir ($formattedSize)" else "Doğrudan APK İndir",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 14.sp
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                OutlinedButton(
+                    onClick = {
+                        val opened = updateManager.openPlayStoreListing()
+                        if (!opened) {
+                            Toast.makeText(context, "Google Play Store bağlantısı açılamadı.", Toast.LENGTH_SHORT).show()
+                        }
+                    },
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 48.dp)
                         .testTag("now_update_button"),
                     shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = ElectricBlue, contentColor = Color.White)
+                    border = BorderStroke(1.dp, ext.accentBlue.copy(alpha = 0.65f))
                 ) {
-                    Icon(imageVector = Icons.Default.Shop, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Icon(imageVector = Icons.Default.Shop, contentDescription = null, tint = ext.accentBlue, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text("Google Play Store'da Güncelle", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                    Text(
+                        text = "Google Play Store'da Güncelle",
+                        color = ext.accentBlue,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 13.sp
+                    )
                 }
 
                 Spacer(modifier = Modifier.height(8.dp))

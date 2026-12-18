@@ -90,6 +90,17 @@ class AppUpdateManager(private val context: Context) {
         const val AI_STUDIO_DEBUG_CERT_SHA256 = "5371103212da06ed36fe2d071cd18613e3296dcff6cf66f581020bc763904e88"
         const val FORCE_UPDATE_MAX_VERSION_LAG = 6
 
+        fun formatApkSize(bytes: Long): String {
+            if (bytes <= 0L) return ""
+            val mb = bytes / (1024.0 * 1024.0)
+            return if (mb >= 1.0) {
+                String.format(java.util.Locale("tr", "TR"), "%.1f MB", mb)
+            } else {
+                val kb = (bytes / 1024.0).coerceAtLeast(1.0)
+                String.format(java.util.Locale("tr", "TR"), "%.0f KB", kb)
+            }
+        }
+
         fun hasNumericSemver(version: String): Boolean {
             return Regex("""\d+(?:\.\d+)+""").containsMatchIn(version.trim())
         }
@@ -1254,9 +1265,9 @@ class AppUpdateManager(private val context: Context) {
         return digest.digest().joinToString("") { "%02x".format(it) }
     }
 
-    fun openPlayStoreListing() {
+    fun openPlayStoreListing(): Boolean {
         val packageName = context.packageName
-        try {
+        return try {
             val marketIntent = Intent(
                 Intent.ACTION_VIEW,
                 Uri.parse("market://details?id=$packageName")
@@ -1264,6 +1275,7 @@ class AppUpdateManager(private val context: Context) {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK
             }
             context.startActivity(marketIntent)
+            true
         } catch (e: Exception) {
             try {
                 val webIntent = Intent(
@@ -1273,9 +1285,43 @@ class AppUpdateManager(private val context: Context) {
                     flags = Intent.FLAG_ACTIVITY_NEW_TASK
                 }
                 context.startActivity(webIntent)
+                true
             } catch (webErr: Exception) {
                 logDebugError(TAG, "Failed to open Play Store listing", webErr)
+                false
             }
+        }
+    }
+
+    /**
+     * Resolves the safest direct download URL for a release: prefers the direct APK asset URL
+     * (https/http) and falls back cleanly to the GitHub Releases page for that tag.
+     */
+    fun getDirectDownloadUrl(releaseInfo: AppReleaseInfo): String {
+        val apkUrl = releaseInfo.apkDownloadUrl.trim()
+        return if (apkUrl.startsWith("https://", ignoreCase = true) ||
+            apkUrl.startsWith("http://", ignoreCase = true)
+        ) {
+            apkUrl
+        } else {
+            getReleaseNotesUrl(releaseInfo.tagName)
+        }
+    }
+
+    /**
+     * Zero-permission direct APK download via the system browser/downloader (Creator Program compliant).
+     */
+    fun openDirectApkDownload(releaseInfo: AppReleaseInfo): Boolean {
+        val targetUrl = getDirectDownloadUrl(releaseInfo)
+        return try {
+            val downloadIntent = Intent(Intent.ACTION_VIEW, Uri.parse(targetUrl)).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK
+            }
+            context.startActivity(downloadIntent)
+            true
+        } catch (e: Exception) {
+            logDebugError(TAG, "Failed to open direct APK download URL: $targetUrl", e)
+            false
         }
     }
 

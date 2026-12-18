@@ -459,4 +459,30 @@ class AppUpdateManagerTest {
         assertEquals(0, AppUpdateManager.compareSemver("v1.1.12", "1.1.12"))
         assertTrue(AppUpdateManager.compareSemver("1.0.9", "1.0.10") < 0)
     }
+
+    @Test
+    fun `getDirectDownloadUrl prefers direct APK asset URL and falls back to release tag page`() {
+        val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        val mgr = AppUpdateManager(context)
+        val withApk = AppReleaseInfo(
+            tagName = "v1.2.0",
+            versionName = "1.2.0",
+            versionCode = 27,
+            title = "v1.2.0",
+            changelog = "test",
+            publishedAt = "",
+            apkDownloadUrl = "https://github.com/filim3290/blacksea-robotics/releases/download/v1.2.0/BlackseaRobotics-v1.2.0.apk",
+            apkFileName = "BlackseaRobotics-v1.2.0.apk",
+            apkSize = 18L * 1024L * 1024L
+        )
+        assertEquals(withApk.apkDownloadUrl, mgr.getDirectDownloadUrl(withApk))
+
+        val withoutApk = withApk.copy(apkDownloadUrl = "")
+        assertEquals(
+            mgr.getReleaseNotesUrl("v1.2.0"),
+            mgr.getDirectDownloadUrl(withoutApk)
+        )
+        assertEquals("18,0 MB", AppUpdateManager.formatApkSize(18L * 1024L * 1024L))
+        assertEquals("", AppUpdateManager.formatApkSize(0L))
+    }
 }
