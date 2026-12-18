@@ -70,6 +70,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -144,13 +145,13 @@ fun CalendarCompetitionScreen(
                         Tab(
                             selected = selectedSubTab == 0,
                             onClick = { selectedSubTab = 0 },
-                            text = { Text("Etkinlik Takvimi (${events.size})", fontSize = 12.sp) },
+                            text = { Text("Etkinlik Takvimi (${events.size})", fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                             icon = { Icon(Icons.Default.CalendarMonth, contentDescription = null, modifier = Modifier.size(18.dp)) }
                         )
                         Tab(
                             selected = selectedSubTab == 1,
                             onClick = { selectedSubTab = 1 },
-                            text = { Text("Yarışmalar (${competitions.size})", fontSize = 12.sp) },
+                            text = { Text("Yarışmalar (${competitions.size})", fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                             icon = { Icon(Icons.Default.EmojiEvents, contentDescription = null, modifier = Modifier.size(18.dp)) }
                         )
                     }
@@ -230,10 +231,9 @@ fun CalendarCompetitionScreen(
                                                     onClick = {
                                                         editingEvent = ev
                                                         showEventForm = true
-                                                    },
-                                                    modifier = Modifier.size(30.dp)
+                                                    }
                                                 ) {
-                                                    Icon(Icons.Default.Edit, contentDescription = "Düzenle", tint = ext.accentBlue, modifier = Modifier.size(17.dp))
+                                                    Icon(Icons.Default.Edit, contentDescription = "Düzenle", tint = ext.accentBlue, modifier = Modifier.size(18.dp))
                                                 }
                                                 IconButton(
                                                     onClick = {
@@ -241,10 +241,9 @@ fun CalendarCompetitionScreen(
                                                             workspaceRepo.deleteCalendarEvent(teamId, ev.id)
                                                             Toast.makeText(context, "Etkinlik silindi.", Toast.LENGTH_SHORT).show()
                                                         }
-                                                    },
-                                                    modifier = Modifier.size(30.dp)
+                                                    }
                                                 ) {
-                                                    Icon(Icons.Default.Delete, contentDescription = "Sil", tint = ext.dangerText, modifier = Modifier.size(17.dp))
+                                                    Icon(Icons.Default.Delete, contentDescription = "Sil", tint = ext.dangerText, modifier = Modifier.size(18.dp))
                                                 }
                                             }
                                         }
@@ -341,10 +340,9 @@ fun CalendarCompetitionScreen(
                                                     onClick = {
                                                         editingCompetition = comp
                                                         showCompetitionForm = true
-                                                    },
-                                                    modifier = Modifier.size(30.dp)
+                                                    }
                                                 ) {
-                                                    Icon(Icons.Default.Edit, contentDescription = "Düzenle", tint = ext.accentBlue, modifier = Modifier.size(17.dp))
+                                                    Icon(Icons.Default.Edit, contentDescription = "Düzenle", tint = ext.accentBlue, modifier = Modifier.size(18.dp))
                                                 }
                                                 IconButton(
                                                     onClick = {
@@ -352,10 +350,9 @@ fun CalendarCompetitionScreen(
                                                             workspaceRepo.deleteCompetition(teamId, comp.id)
                                                             Toast.makeText(context, "Yarışma silindi.", Toast.LENGTH_SHORT).show()
                                                         }
-                                                    },
-                                                    modifier = Modifier.size(30.dp)
+                                                    }
                                                 ) {
-                                                    Icon(Icons.Default.Delete, contentDescription = "Sil", tint = ext.dangerText, modifier = Modifier.size(17.dp))
+                                                    Icon(Icons.Default.Delete, contentDescription = "Sil", tint = ext.dangerText, modifier = Modifier.size(18.dp))
                                                 }
                                             }
                                         }

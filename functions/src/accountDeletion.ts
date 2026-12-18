@@ -90,3 +90,28 @@ export function buildConfidentialUgcReportAlertPayload(params: {
     recipientUserId: "managers"
   };
 }
+
+export async function collectOwnedStorageObjectNamesPaginated(
+  fetchPage: (query?: unknown) => Promise<{
+    files: StorageObjectLike[];
+    nextQuery?: unknown;
+  }>,
+  userId: string,
+  extraKnownPaths: string[] = []
+): Promise<string[]> {
+  const cleanUid = userId.trim();
+  if (!cleanUid) return [];
+  const allObjects: StorageObjectLike[] = [];
+  let query: unknown = undefined;
+  let guard = 0;
+  do {
+    const page = await fetchPage(query);
+    if (Array.isArray(page.files)) {
+      allObjects.push(...page.files);
+    }
+    query = page.nextQuery;
+    guard += 1;
+  } while (query && guard < 100);
+  return selectOwnedStorageObjectNames(allObjects, cleanUid, extraKnownPaths);
+}
+

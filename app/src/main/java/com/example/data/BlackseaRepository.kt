@@ -18,6 +18,13 @@ import com.example.model.ChatRoom
 import com.example.model.IdeaComment
 import com.example.model.IdeaItem
 import com.example.model.IdeaStatus
+import com.example.model.LEGAL_AI_NOTICE_VERSION
+import com.example.model.LEGAL_BUNDLE_VERSION
+import com.example.model.LEGAL_COMMUNITY_VERSION
+import com.example.model.LEGAL_EFFECTIVE_DATE
+import com.example.model.LEGAL_PRIVACY_VERSION
+import com.example.model.LEGAL_TERMS_VERSION
+import com.example.model.LegalDocumentType
 import com.example.model.PLATFORM_FOUNDER_EMAIL
 import com.example.model.PLATFORM_MAIN_TEAM_ID
 import com.example.model.PredefinedRoles
@@ -3292,7 +3299,27 @@ class BlackseaRepository(val db: FirebaseFirestore) {
                 return
             }
 
+            // Check auth recency BEFORE wiping Firestore/Storage in the fallback path so a stale session
+            // never destroys profile records before FirebaseAuth rejects currentUser.delete().
+            val lastSignInMs = currentUser.metadata?.lastSignInTimestamp ?: 0L
+            if (lastSignInMs > 0L && (System.currentTimeMillis() - lastSignInMs) > 4L * 60_000L) {
+                throw RecentLoginRequiredException()
+            }
+
             // Fallback client cleanup if Cloud Function is not deployed or unreachable
+            val userDocSnap = try {
+                db.collection("users").document(uid).get().await()
+            } catch (_: Exception) {
+                null
+            }
+            val profileStoragePath = userDocSnap?.getString("photoStoragePath")?.trim().orEmpty()
+            if (profileStoragePath.isNotBlank() && !profileStoragePath.startsWith("local:")) {
+                try {
+                    storage.reference.child(profileStoragePath).delete().await()
+                } catch (_: Exception) {
+                }
+            }
+
             val myMembershipsSnap = try {
                 db.collection("team_memberships")
                     .whereEqualTo("userId", uid)
@@ -3315,31 +3342,51 @@ class BlackseaRepository(val db: FirebaseFirestore) {
                 syncTeamMemberCount(tId, excludeUserId = uid)
             }
 
-            try {
-                val personalNotifs = db.collection("notifications")
-                    .whereEqualTo("recipientUserId", uid)
-                    .get()
-                    .await()
-                if (!personalNotifs.isEmpty) {
-                    personalNotifs.documents.chunked(450).forEach { chunk ->
+            suspend fun deleteQueryInBatches(querySnap: com.google.firebase.firestore.QuerySnapshot) {
+                if (!querySnap.isEmpty) {
+                    querySnap.documents.chunked(450).forEach { chunk ->
                         val batch = db.batch()
                         chunk.forEach { batch.delete(it.reference) }
                         batch.commit().await()
                     }
                 }
+            }
+
+            try {
+                deleteQueryInBatches(
+                    db.collection("notifications").whereEqualTo("recipientUserId", uid).get().await()
+                )
             } catch (cleanupEx: Exception) {
                 logDebugWarn("Repository", "Self notification cleanup skipped", cleanupEx)
             }
 
             try {
+                deleteQueryInBatches(
+                    db.collection("legal_consents").whereEqualTo("userId", uid).get().await()
+                )
+            } catch (consentCleanupEx: Exception) {
+                logDebugWarn("Repository", "Legal consent cleanup skipped", consentCleanupEx)
+            }
+
+            try {
+                deleteQueryInBatches(
+                    db.collection("support_tickets").whereEqualTo("userId", uid).get().await()
+                )
+            } catch (ticketCleanupEx: Exception) {
+                logDebugWarn("Repository", "Support ticket cleanup skipped", ticketCleanupEx)
+            }
+
+            try {
+                deleteQueryInBatches(
+                    db.collection("team_reopen_watchers").whereEqualTo("userId", uid).get().await()
+                )
+            } catch (watchCleanupEx: Exception) {
+                logDebugWarn("Repository", "Reopen watcher cleanup skipped", watchCleanupEx)
+            }
+
+            try {
                 val fcmTokensSnap = db.collection("users").document(uid).collection("fcm_tokens").get().await()
-                if (!fcmTokensSnap.isEmpty) {
-                    fcmTokensSnap.documents.chunked(450).forEach { chunk ->
-                        val batch = db.batch()
-                        chunk.forEach { batch.delete(it.reference) }
-                        batch.commit().await()
-                    }
-                }
+                deleteQueryInBatches(fcmTokensSnap)
                 safeContextOrNull?.getSharedPreferences("bsr_fcm_prefs", Context.MODE_PRIVATE)
                     ?.edit()?.clear()?.apply()
             } catch (fcmCleanupEx: Exception) {
@@ -3347,12 +3394,8 @@ class BlackseaRepository(val db: FirebaseFirestore) {
             }
 
             try {
-                if (myMembershipsSnap != null && !myMembershipsSnap.isEmpty) {
-                    myMembershipsSnap.documents.chunked(450).forEach { chunk ->
-                        val batch = db.batch()
-                        chunk.forEach { batch.delete(it.reference) }
-                        batch.commit().await()
-                    }
+                if (myMembershipsSnap != null) {
+                    deleteQueryInBatches(myMembershipsSnap)
                 }
             } catch (memCleanupEx: Exception) {
                 logDebugWarn("Repository", "Self membership cleanup skipped", memCleanupEx)
@@ -5021,6 +5064,99 @@ class BlackseaRepository(val db: FirebaseFirestore) {
     // =========================================================================
     // UGC TERMS ACCEPTANCE, USER BLOCKING & CONFIDENTIAL MODERATION REPORTS
     // =========================================================================
+
+    suspend fun saveLegalConsentBundle(
+        userId: String,
+        optionalOptIn: Boolean,
+        appVersionName: String
+    ): Result<Unit> {
+        val uid = requireUserId()
+        if (uid != userId.trim()) {
+            return Result.failure(IllegalArgumentException("Yalnızca kendi hesabınız için onay verebilirsiniz."))
+        }
+        return try {
+            val serverNow = FieldValue.serverTimestamp()
+            val cleanVersionName = appVersionName.trim().take(40)
+            val stamp = System.currentTimeMillis()
+            val batch = db.batch()
+
+            val recordedDocs = listOf(
+                LegalDocumentType.TERMS_OF_USE,
+                LegalDocumentType.PRIVACY_KVKK_NOTICE,
+                LegalDocumentType.AI_NOTICE,
+                LegalDocumentType.COMMUNITY_RULES
+            )
+            recordedDocs.forEach { docType ->
+                val verSlug = docType.version.replace(".", "_")
+                val consentId = "${uid}_${docType.firestoreDocType}_${verSlug}_$stamp"
+                val ref = db.collection("legal_consents").document(consentId)
+                batch.set(
+                    ref,
+                    mapOf(
+                        "userId" to uid,
+                        "docType" to docType.firestoreDocType,
+                        "docVersion" to docType.version,
+                        "effectiveDate" to LEGAL_EFFECTIVE_DATE,
+                        "accepted" to true,
+                        "termsAccepted" to true,
+                        "privacyNoticeRead" to true,
+                        "optionalAnalyticsOptIn" to optionalOptIn,
+                        "appVersionName" to cleanVersionName,
+                        "acceptedAt" to serverNow
+                    )
+                )
+            }
+
+            val userRef = db.collection("users").document(uid)
+            batch.update(
+                userRef,
+                mapOf(
+                    "legalBundleVersion" to LEGAL_BUNDLE_VERSION,
+                    "legalTermsVersion" to LEGAL_TERMS_VERSION,
+                    "legalPrivacyVersion" to LEGAL_PRIVACY_VERSION,
+                    "legalAiNoticeVersion" to LEGAL_AI_NOTICE_VERSION,
+                    "legalCommunityVersion" to LEGAL_COMMUNITY_VERSION,
+                    "legalOptionalOptIn" to optionalOptIn,
+                    "legalConsentAcceptedAt" to serverNow,
+                    "termsVersion" to CURRENT_UGC_TERMS_VERSION,
+                    "termsAcceptedAt" to serverNow,
+                    "privacyAcceptedAt" to serverNow,
+                    "updatedAt" to serverNow
+                )
+            )
+            batch.commit().await()
+            Result.success(Unit)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, "legal_consents")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateLegalOptionalPreference(
+        userId: String,
+        optionalOptIn: Boolean
+    ): Result<Unit> {
+        val uid = requireUserId()
+        if (uid != userId.trim()) {
+            return Result.failure(IllegalArgumentException("Yetkisiz işlem."))
+        }
+        return try {
+            db.collection("users").document(uid).update(
+                mapOf(
+                    "legalOptionalOptIn" to optionalOptIn,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, "users/$uid")
+            Result.failure(e)
+        }
+    }
 
     suspend fun acceptUgcTerms(userId: String): Result<Unit> {
         val uid = requireUserId()

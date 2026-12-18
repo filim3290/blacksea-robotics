@@ -10,6 +10,7 @@ import com.example.model.RobotProject
 import com.example.model.RobotProjectStatus
 import com.example.model.TeamCalendarEvent
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -47,15 +48,22 @@ private data class LastAiAttempt(
 )
 
 class AiAssistantViewModel(
-    private val aiRepository: RoboticsAiRepository = RoboticsAiRepository()
+    private val aiRepository: RoboticsAiRepository = RoboticsAiRepository(),
+    private var networkChecker: () -> Boolean = { true },
+    private var authChecker: () -> Boolean = { true },
+    private val clockMs: () -> Long = { System.currentTimeMillis() }
 ) : ViewModel() {
 
     companion object {
         private const val TAG = "AiAssistantViewModel"
+        const val MIN_REQUEST_INTERVAL_MS = 2_500L
+        const val MAX_PROMPT_CHARS = AI_MAX_PROMPT_CHARS
     }
 
     private var boundTeamId: String = ""
     private var lastAttempt: LastAiAttempt? = null
+    private var activeRequestJob: Job? = null
+    private var lastRequestStartedAtMs: Long = 0L
 
     private val _uiState = MutableStateFlow<AiUiState>(AiUiState.Idle)
     val uiState: StateFlow<AiUiState> = _uiState.asStateFlow()
@@ -66,6 +74,14 @@ class AiAssistantViewModel(
     private val _attachedImage = MutableStateFlow<SelectedAiImage?>(null)
     val attachedImage: StateFlow<SelectedAiImage?> = _attachedImage.asStateFlow()
 
+    fun updateEnvironmentChecks(
+        isOnline: () -> Boolean,
+        isSignedIn: () -> Boolean
+    ) {
+        networkChecker = isOnline
+        authChecker = isSignedIn
+    }
+
     /**
      * Strictly resets AI conversation memory when switching between teams so context from one
      * team never bleeds into another team's assistant window.
@@ -74,11 +90,18 @@ class AiAssistantViewModel(
         val clean = teamId.trim()
         if (clean != boundTeamId) {
             boundTeamId = clean
-            lastAttempt = null
-            _attachedImage.value = null
-            _messages.value = emptyList()
-            _uiState.value = AiUiState.Idle
+            startNewChat()
         }
+    }
+
+    fun startNewChat() {
+        activeRequestJob?.cancel()
+        activeRequestJob = null
+        lastAttempt = null
+        lastRequestStartedAtMs = 0L
+        _attachedImage.value = null
+        _messages.value = emptyList()
+        _uiState.value = AiUiState.Idle
     }
 
     fun setAttachedImage(image: SelectedAiImage) {
@@ -97,6 +120,10 @@ class AiAssistantViewModel(
 
     fun canRetry(): Boolean = lastAttempt != null
 
+    fun retryLastFailedRequest() {
+        retryLastPrompt()
+    }
+
     fun retryLastPrompt() {
         val attempt = lastAttempt ?: return
         executeRequest(
@@ -104,7 +131,8 @@ class AiAssistantViewModel(
             teamContext = attempt.teamContext,
             generateDraft = attempt.generateDraft,
             attachedBitmap = attempt.attachedBitmap,
-            appendUserMessage = false
+            appendUserMessage = false,
+            bypassCooldown = true
         )
     }
 
@@ -117,7 +145,18 @@ class AiAssistantViewModel(
         val rawPrompt = prompt.trim()
         val effectiveBitmap = attachedBitmap
         if (rawPrompt.isBlank() && effectiveBitmap == null) return
-        if (_uiState.value is AiUiState.Loading || _uiState.value is AiUiState.Streaming) return
+        if (activeRequestJob?.isActive == true ||
+            _uiState.value is AiUiState.Loading ||
+            _uiState.value is AiUiState.Streaming
+        ) {
+            return
+        }
+        if (rawPrompt.length > MAX_PROMPT_CHARS) {
+            _uiState.value = AiUiState.Error(
+                "Soru en fazla $MAX_PROMPT_CHARS karakter olabilir. Lütfen metni kısaltın."
+            )
+            return
+        }
 
         val effectivePrompt = rawPrompt.ifBlank {
             "Bu görseli teknik açıdan incele, gördüğün bileşenleri, bağlantıları ve önerilerini paylaş."
@@ -128,7 +167,8 @@ class AiAssistantViewModel(
             teamContext = teamContext,
             generateDraft = generateDraft,
             attachedBitmap = effectiveBitmap,
-            appendUserMessage = true
+            appendUserMessage = true,
+            bypassCooldown = false
         )
     }
 
@@ -137,9 +177,21 @@ class AiAssistantViewModel(
         teamContext: String,
         generateDraft: Boolean,
         attachedBitmap: Bitmap?,
-        appendUserMessage: Boolean
+        appendUserMessage: Boolean,
+        bypassCooldown: Boolean
     ) {
-        if (_uiState.value is AiUiState.Loading || _uiState.value is AiUiState.Streaming) return
+        if (activeRequestJob?.isActive == true ||
+            _uiState.value is AiUiState.Loading ||
+            _uiState.value is AiUiState.Streaming
+        ) {
+            return
+        }
+
+        val now = clockMs()
+        if (!bypassCooldown && lastRequestStartedAtMs > 0L && (now - lastRequestStartedAtMs) < MIN_REQUEST_INTERVAL_MS) {
+            _uiState.value = AiUiState.Error("Çok sık istek gönderildi. Lütfen birkaç saniye bekleyip tekrar deneyin.")
+            return
+        }
 
         lastAttempt = LastAiAttempt(
             prompt = cleanPrompt,
@@ -148,6 +200,17 @@ class AiAssistantViewModel(
             attachedBitmap = attachedBitmap
         )
 
+        if (!authChecker()) {
+            _uiState.value = AiUiState.Error(AiFailureReason.Unauthenticated().userMessage)
+            return
+        }
+
+        if (!networkChecker()) {
+            _uiState.value = AiUiState.Error(AiFailureReason.Offline().userMessage)
+            return
+        }
+
+        lastRequestStartedAtMs = now
         val historyPairs = _messages.value.map { it.isUser to it.text }
         if (appendUserMessage) {
             val userMsg = AiChatMessage(
@@ -160,7 +223,7 @@ class AiAssistantViewModel(
         }
         _uiState.value = AiUiState.Loading
 
-        viewModelScope.launch {
+        activeRequestJob = viewModelScope.launch {
             try {
                 if (generateDraft) {
                     val draft = aiRepository.generateStructuredDraft(
@@ -208,19 +271,19 @@ class AiAssistantViewModel(
                         lastAttempt = null
                         _uiState.value = AiUiState.Success(finalReply)
                     } else {
-                        _uiState.value = AiUiState.Error("Yapay zekâ boş bir yanıt döndürdü.")
+                        _uiState.value = AiUiState.Error("Yapay zekâ boş bir yanıt döndürdü. Sorunuzu düzenleyip tekrar deneyin.")
                     }
                 }
             } catch (e: TimeoutCancellationException) {
                 Log.e(TAG, "AI request timed out", e)
-                _uiState.value = AiUiState.Error("Yanıt 60 saniye içinde tamamlanamadı. Bağlantınızı kontrol edip tekrar deneyin.")
+                _uiState.value = AiUiState.Error(AiFailureReason.Timeout().userMessage)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Firebase AI generation failed", e)
-                val friendly = e.localizedMessage?.takeIf { it.isNotBlank() }
-                    ?: "Yapay zekâ yanıtı alınırken bir hata oluştu."
-                _uiState.value = AiUiState.Error(friendly)
+                _uiState.value = AiUiState.Error(sanitizeAiExceptionMessage(e))
+            } finally {
+                activeRequestJob = null
             }
         }
     }

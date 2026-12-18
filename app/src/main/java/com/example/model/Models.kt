@@ -455,15 +455,32 @@ data class UserProfile(
     val termsVersion: String = "",
     val termsAcceptedAt: Timestamp? = null,
     val privacyAcceptedAt: Timestamp? = null,
+    val legalBundleVersion: String = "",
+    val legalTermsVersion: String = "",
+    val legalPrivacyVersion: String = "",
+    val legalAiNoticeVersion: String = "",
+    val legalCommunityVersion: String = "",
+    val legalOptionalOptIn: Boolean = false,
+    val legalConsentAcceptedAt: Timestamp? = null,
     @get:Exclude @field:Exclude
     val isTeamContextApplied: Boolean = false,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
+    fun hasAcceptedCurrentLegalBundle(): Boolean =
+        legalBundleVersion == LEGAL_BUNDLE_VERSION &&
+            legalTermsVersion == LEGAL_TERMS_VERSION &&
+            legalPrivacyVersion == LEGAL_PRIVACY_VERSION &&
+            legalAiNoticeVersion == LEGAL_AI_NOTICE_VERSION &&
+            legalCommunityVersion == LEGAL_COMMUNITY_VERSION &&
+            legalConsentAcceptedAt != null
+
     fun hasAcceptedCurrentUgcTerms(): Boolean =
-        termsVersion == CURRENT_UGC_TERMS_VERSION &&
-            termsAcceptedAt != null &&
-            privacyAcceptedAt != null
+        hasAcceptedCurrentLegalBundle() || (
+            termsVersion == CURRENT_UGC_TERMS_VERSION &&
+                termsAcceptedAt != null &&
+                privacyAcceptedAt != null
+            )
     fun getFullName(): String {
         val trimmedFirst = firstName.trim()
         val trimmedLast = lastName.trim()
@@ -508,8 +525,44 @@ fun UserProfile.withTeamContext(
     teamId: String,
     membership: TeamMembership?
 ): UserProfile {
-    if (membership == null) return this
     val isFounder = isPlatformManagerAccount()
+    if (membership == null) {
+        if (isFounder) {
+            return copy(
+                isSuperAdmin = true,
+                isPlatformAdmin = true,
+                isTeamContextApplied = false,
+                activeTeamId = teamId
+            )
+        }
+        if (teamId == PLATFORM_MAIN_TEAM_ID && isBlackseaAuthorizedTeacherAccount()) {
+            return copy(
+                team = TeamType.MANAGEMENT.displayName,
+                role = "Yetkili Öğretmen",
+                roles = listOf("Yetkili Öğretmen"),
+                status = UserStatus.ACTIVE.value,
+                isSuperAdmin = true,
+                isPlatformAdmin = false,
+                isTeamContextApplied = false,
+                activeTeamId = teamId
+            )
+        }
+        if (teamId == PLATFORM_MAIN_TEAM_ID && isLegacyBsrMainMember()) {
+            return copy(
+                isPlatformAdmin = false,
+                isTeamContextApplied = false,
+                activeTeamId = teamId
+            )
+        }
+        return copy(
+            isSuperAdmin = false,
+            isPlatformAdmin = false,
+            role = if (role in PredefinedRoles.MANAGEMENT_ROLES) "Takım Üyesi" else role,
+            roles = roles.filterNot { it in PredefinedRoles.MANAGEMENT_ROLES }.ifEmpty { listOf("Takım Üyesi") },
+            isTeamContextApplied = false,
+            activeTeamId = teamId
+        )
+    }
     return copy(
         team = membership.subTeam.ifBlank { team },
         role = membership.role.ifBlank { role },

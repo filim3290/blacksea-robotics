@@ -986,19 +986,35 @@ fun QuickStatCard(
 ) {
     val ext = MaterialTheme.blackseaColors
     Card(
-        modifier = modifier,
+        modifier = modifier.heightIn(min = 64.dp),
         shape = RoundedCornerShape(12.dp),
         border = BorderStroke(1.dp, ext.cardBorder),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
     ) {
         Column(
-            modifier = Modifier.padding(10.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 6.dp, vertical = 10.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Icon(imageVector = icon, contentDescription = null, tint = color, modifier = Modifier.size(18.dp))
             Spacer(modifier = Modifier.height(4.dp))
-            Text(text = count, fontSize = 16.sp, fontWeight = FontWeight.Black, color = MaterialTheme.colorScheme.onSurface)
-            Text(text = title, fontSize = 10.sp, color = ext.textSecondary, fontWeight = FontWeight.Medium)
+            Text(
+                text = count,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Black,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = title,
+                fontSize = 10.sp,
+                color = ext.textSecondary,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }

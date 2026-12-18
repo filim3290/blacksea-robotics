@@ -701,9 +701,9 @@ fun PlatformTeamsOverviewTab(
                                         containerColor = ext.emeraldSolid,
                                         contentColor = Color.White
                                     ),
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                                     modifier = Modifier
-                                        .heightIn(min = 38.dp)
+                                        .heightIn(min = 48.dp)
                                         .testTag("resume_team_${team.id}")
                                 ) {
                                     Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -721,9 +721,9 @@ fun PlatformTeamsOverviewTab(
                                     enabled = !isBusy,
                                     shape = RoundedCornerShape(8.dp),
                                     border = BorderStroke(1.dp, ext.dangerText.copy(alpha = 0.5f)),
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                                     modifier = Modifier
-                                        .heightIn(min = 38.dp)
+                                        .heightIn(min = 48.dp)
                                         .testTag("suspend_team_${team.id}")
                                 ) {
                                     Icon(Icons.Default.PauseCircle, contentDescription = null, tint = ext.dangerText, modifier = Modifier.size(16.dp))
@@ -741,9 +741,9 @@ fun PlatformTeamsOverviewTab(
                                     enabled = !isBusy,
                                     shape = RoundedCornerShape(8.dp),
                                     border = BorderStroke(1.dp, ext.amberText.copy(alpha = 0.55f)),
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                                     modifier = Modifier
-                                        .heightIn(min = 38.dp)
+                                        .heightIn(min = 48.dp)
                                         .testTag("review_team_${team.id}")
                                 ) {
                                     Icon(Icons.Default.ReportProblem, contentDescription = null, tint = ext.amberText, modifier = Modifier.size(15.dp))
@@ -774,8 +774,8 @@ fun PlatformTeamsOverviewTab(
                                     enabled = !isBusy,
                                     shape = RoundedCornerShape(8.dp),
                                     border = BorderStroke(1.dp, ext.cardBorder),
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                    modifier = Modifier.heightIn(min = 38.dp)
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                    modifier = Modifier.heightIn(min = 48.dp)
                                 ) {
                                     Icon(Icons.Default.Block, contentDescription = null, tint = ext.textSecondary, modifier = Modifier.size(15.dp))
                                     Spacer(modifier = Modifier.width(4.dp))
@@ -788,9 +788,9 @@ fun PlatformTeamsOverviewTab(
                                 enabled = !isBusy,
                                 shape = RoundedCornerShape(8.dp),
                                 border = BorderStroke(1.dp, ext.dangerText.copy(alpha = 0.5f)),
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                                 modifier = Modifier
-                                    .heightIn(min = 38.dp)
+                                    .heightIn(min = 48.dp)
                                     .testTag("remove_platform_team_${team.id}")
                             ) {
                                 Icon(Icons.Default.DeleteForever, contentDescription = null, tint = ext.dangerText, modifier = Modifier.size(16.dp))
@@ -1698,7 +1698,7 @@ fun TeamInfoEditorTab(
                         enabled = !isDeletingTeam && !isSaving,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(min = 46.dp)
+                            .heightIn(min = 48.dp)
                             .testTag("delete_team_button"),
                         shape = RoundedCornerShape(10.dp),
                         border = BorderStroke(1.2.dp, ext.dangerText.copy(alpha = 0.6f)),

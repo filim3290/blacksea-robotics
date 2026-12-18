@@ -511,8 +511,8 @@ fun AdminScreen(
                                     OutlinedButton(
                                         onClick = { memberToEdit = member },
                                         shape = RoundedCornerShape(8.dp),
-                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                        modifier = Modifier.heightIn(min = 38.dp)
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                        modifier = Modifier.heightIn(min = 48.dp)
                                     ) {
                                         Icon(
                                             imageVector = Icons.Default.Edit,
@@ -529,9 +529,9 @@ fun AdminScreen(
                                             onClick = { memberToRevoke = member },
                                             shape = RoundedCornerShape(8.dp),
                                             border = BorderStroke(1.dp, ext.amberText.copy(alpha = 0.45f)),
-                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                                             modifier = Modifier
-                                                .heightIn(min = 38.dp)
+                                                .heightIn(min = 48.dp)
                                                 .testTag("revoke_user_${member.userId}")
                                         ) {
                                             Icon(
@@ -548,9 +548,9 @@ fun AdminScreen(
                                             onClick = { memberToRemove = member },
                                             shape = RoundedCornerShape(8.dp),
                                             border = BorderStroke(1.dp, ext.dangerText.copy(alpha = 0.45f)),
-                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                                             modifier = Modifier
-                                                .heightIn(min = 38.dp)
+                                                .heightIn(min = 48.dp)
                                                 .testTag("delete_user_${member.userId}")
                                         ) {
                                             Icon(
@@ -700,7 +700,11 @@ fun AdminScreen(
                                         verticalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
                                         if (!isProtectedMember(member)) {
-                                            OutlinedButton(onClick = { memberToRemove = member }, shape = RoundedCornerShape(8.dp)) {
+                                            OutlinedButton(
+                                                onClick = { memberToRemove = member },
+                                                shape = RoundedCornerShape(8.dp),
+                                                modifier = Modifier.heightIn(min = 48.dp)
+                                            ) {
                                                 Icon(imageVector = Icons.Default.Delete, contentDescription = null, tint = ext.dangerText, modifier = Modifier.size(16.dp))
                                                 Spacer(modifier = Modifier.width(4.dp))
                                                 Text("Sil", color = ext.dangerText, fontSize = 12.sp)
@@ -719,7 +723,8 @@ fun AdminScreen(
                                                         }
                                                     }
                                                 },
-                                                shape = RoundedCornerShape(8.dp)
+                                                shape = RoundedCornerShape(8.dp),
+                                                modifier = Modifier.heightIn(min = 48.dp)
                                             ) {
                                                 Text("İtirazı Reddet", color = ext.textSecondary, fontSize = 12.sp)
                                             }
@@ -1544,10 +1549,9 @@ fun EditMemberRolesDialog(
                             ) {
                                 Text(text = role, fontSize = 11.sp, fontWeight = FontWeight.Bold, color = ext.accentBlue)
                                 IconButton(
-                                    onClick = { currentRoles = currentRoles - role },
-                                    modifier = Modifier.size(28.dp)
+                                    onClick = { currentRoles = currentRoles - role }
                                 ) {
-                                    Icon(imageVector = Icons.Default.Close, contentDescription = "Rolü Kaldır", modifier = Modifier.size(14.dp))
+                                    Icon(imageVector = Icons.Default.Close, contentDescription = "Rolü Kaldır", modifier = Modifier.size(16.dp))
                                 }
                             }
                         }
@@ -1595,8 +1599,7 @@ fun EditMemberRolesDialog(
                                 currentRoles = currentRoles + trimmed
                                 customRoleInput = ""
                             }
-                        },
-                        modifier = Modifier.size(44.dp)
+                        }
                     ) {
                         Icon(imageVector = Icons.Default.Add, contentDescription = "Ekle", tint = ext.accentBlue)
                     }

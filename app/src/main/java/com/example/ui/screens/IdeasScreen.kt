@@ -244,7 +244,7 @@ fun IdeasScreen(
                 }
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(14.dp),
+                    contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 92.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     if (filteredIdeas.isEmpty()) {
@@ -307,14 +307,13 @@ fun IdeasScreen(
                                         IdeaCategoryBadge(category = idea.category)
                                         if (isAdminOrLeader) {
                                             IconButton(
-                                                onClick = { ideaToChangeStatus = idea },
-                                                modifier = Modifier.size(24.dp).padding(start = 4.dp)
+                                                onClick = { ideaToChangeStatus = idea }
                                             ) {
                                                 Icon(
                                                     imageVector = Icons.Default.Edit,
                                                     contentDescription = "Durumu Değiştir",
                                                     tint = ext.textMuted,
-                                                    modifier = Modifier.size(14.dp)
+                                                    modifier = Modifier.size(16.dp)
                                                 )
                                             }
                                         }
@@ -480,9 +479,10 @@ fun IdeasScreen(
                                         Row(
                                             verticalAlignment = Alignment.CenterVertically,
                                             modifier = Modifier
+                                                .heightIn(min = 48.dp)
                                                 .clip(RoundedCornerShape(8.dp))
                                                 .clickable { activeIdeaForComments = idea }
-                                                .padding(horizontal = 6.dp, vertical = 4.dp)
+                                                .padding(horizontal = 8.dp, vertical = 4.dp)
                                         ) {
                                             Icon(
                                                 imageVector = Icons.Default.ChatBubbleOutline,
@@ -1244,10 +1244,7 @@ fun IdeaCommentsBottomSheet(
                                         var showCommentMenu by remember(comment.id) { mutableStateOf(false) }
                                         Box {
                                             IconButton(
-                                                onClick = { showCommentMenu = true },
-                                                modifier = Modifier
-                                                    .minimumInteractiveComponentSize()
-                                                    .size(36.dp)
+                                                onClick = { showCommentMenu = true }
                                             ) {
                                                 Icon(
                                                     imageVector = Icons.Default.MoreVert,
@@ -1281,10 +1278,7 @@ fun IdeaCommentsBottomSheet(
                                     }
                                     if (canDelete) {
                                         IconButton(
-                                            onClick = { commentToDelete = comment },
-                                            modifier = Modifier
-                                                .minimumInteractiveComponentSize()
-                                                .size(36.dp)
+                                            onClick = { commentToDelete = comment }
                                         ) {
                                             Icon(imageVector = Icons.Default.Delete, contentDescription = "Yorumu Sil", tint = ext.dangerText, modifier = Modifier.size(16.dp))
                                         }

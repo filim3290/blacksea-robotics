@@ -1386,10 +1386,9 @@ private fun TaskDetailDialog(
                                                 scope.launch {
                                                     workspaceRepo.deleteTaskComment(teamId, task.id, c.id)
                                                 }
-                                            },
-                                            modifier = Modifier.size(28.dp)
+                                            }
                                         ) {
-                                            Icon(Icons.Default.Delete, contentDescription = "Yorumu Sil", tint = ext.dangerText, modifier = Modifier.size(15.dp))
+                                            Icon(Icons.Default.Delete, contentDescription = "Yorumu Sil", tint = ext.dangerText, modifier = Modifier.size(16.dp))
                                         }
                                     }
                                 }
@@ -1416,7 +1415,7 @@ private fun TaskDetailDialog(
                         shape = CircleShape,
                         color = if (commentInput.isNotBlank()) ext.accentBlueSolid else MaterialTheme.colorScheme.surfaceVariant,
                         modifier = Modifier
-                            .size(44.dp)
+                            .size(48.dp)
                             .clickable(enabled = commentInput.isNotBlank() && !isSendingComment) {
                                 val text = commentInput.trim()
                                 commentInput = ""

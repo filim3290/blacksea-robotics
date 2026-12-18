@@ -194,6 +194,12 @@ fun attemptAutoSignIn(
         return
     }
 
+    val activity = context.findActivity()
+    if (activity == null) {
+        onUnauthenticated()
+        return
+    }
+
     val googleIdOption = GetGoogleIdOption.Builder()
         .setFilterByAuthorizedAccounts(true)
         .setServerClientId(clientId)
@@ -204,7 +210,7 @@ fun attemptAutoSignIn(
 
     scope.launch {
         try {
-            val result = credentialManager.getCredential(context, request)
+            val result = credentialManager.getCredential(activity, request)
             val credential = result.credential
             if (credential is CustomCredential && credential.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
                 val googleIdToken = GoogleIdTokenCredential.createFrom(credential.data).idToken
@@ -1127,8 +1133,10 @@ fun TeamCreationApplicationCard(
                                 },
                                 enabled = !isUploadingLogo && !isSubmitting,
                                 shape = RoundedCornerShape(8.dp),
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                                modifier = Modifier.testTag("create_team_pick_logo_button")
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("create_team_pick_logo_button")
                             ) {
                                 if (isUploadingLogo) {
                                     CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
@@ -1146,7 +1154,8 @@ fun TeamCreationApplicationCard(
                                 TextButton(
                                     onClick = { customLogoUrl = "" },
                                     enabled = !isUploadingLogo && !isSubmitting,
-                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                    modifier = Modifier.heightIn(min = 48.dp)
                                 ) {
                                     Icon(imageVector = Icons.Default.Delete, contentDescription = "Logoyu Kaldır", tint = ext.dangerText, modifier = Modifier.size(15.dp))
                                     Spacer(modifier = Modifier.width(3.dp))
@@ -1170,10 +1179,12 @@ fun TeamCreationApplicationCard(
                             shape = RoundedCornerShape(10.dp),
                             color = if (isSelected) accent.copy(alpha = 0.18f) else MaterialTheme.colorScheme.surfaceVariant,
                             border = BorderStroke(if (isSelected) 1.5.dp else 1.dp, if (isSelected) accent else ext.cardBorder),
-                            modifier = Modifier.clickable { selectedLogoKey = preset.key }
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .clickable { selectedLogoKey = preset.key }
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(5.dp)
                             ) {
@@ -1198,7 +1209,7 @@ fun TeamCreationApplicationCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 TEAM_ACCENT_COLORS.forEach { hex ->
@@ -1206,24 +1217,31 @@ fun TeamCreationApplicationCard(
                     val selected = selectedColorHex.equals(hex, ignoreCase = true)
                     Box(
                         modifier = Modifier
-                            .size(34.dp)
+                            .size(48.dp)
                             .clip(CircleShape)
-                            .background(color)
-                            .border(
-                                width = if (selected) 2.5.dp else 1.dp,
-                                color = if (selected) MaterialTheme.colorScheme.onSurface else Color.White.copy(alpha = 0.4f),
-                                shape = CircleShape
-                            )
                             .clickable { selectedColorHex = hex },
                         contentAlignment = Alignment.Center
                     ) {
-                        if (selected) {
-                            Icon(
-                                imageVector = Icons.Default.Check,
-                                contentDescription = "Seçili Renk",
-                                tint = Color.White,
-                                modifier = Modifier.size(16.dp)
-                            )
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .background(color)
+                                .border(
+                                    width = if (selected) 2.5.dp else 1.dp,
+                                    color = if (selected) MaterialTheme.colorScheme.onSurface else Color.White.copy(alpha = 0.4f),
+                                    shape = CircleShape
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (selected) {
+                                Icon(
+                                    imageVector = Icons.Default.Check,
+                                    contentDescription = "Seçili Renk",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
                         }
                     }
                 }

@@ -135,7 +135,10 @@ import com.example.model.TeamMembership
 import com.example.model.UserProfile
 import com.example.model.UserStatus
 import com.example.model.withTeamContext
+import androidx.credentials.CredentialManager
+import com.example.BuildConfig
 import com.example.ui.components.BlackseaLogo
+import com.example.ui.components.FirstUseLegalConsentGateScreen
 import com.example.ui.components.TeamLogoBadge
 import com.example.ui.components.TeamModerationWarningScreen
 import com.example.ui.components.TeamSwitcherModal
@@ -147,7 +150,9 @@ import com.example.ui.screens.IdeasScreen
 import com.example.ui.screens.ProfileScreen
 import com.example.ui.screens.RoomsScreen
 import com.example.ui.screens.WorkspaceHubScreen
+import com.example.ui.screens.appSignOut
 import com.example.ui.theme.blackseaColors
+import com.example.util.sanitizeUserErrorMessage
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.runtime.key
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -181,10 +186,65 @@ fun MainScreen(
     val context = LocalContext.current
     val ext = MaterialTheme.blackseaColors
     val scope = rememberCoroutineScope()
+    val credentialManager = remember { CredentialManager.create(context) }
 
     val currentUserProfile by remember(currentUserId) {
         repository.observeUserProfile(currentUserId)
     }.collectAsState(initial = null)
+    var isSubmittingLegalConsent by remember { mutableStateOf(false) }
+    var legalConsentError by remember { mutableStateOf<String?>(null) }
+
+    val gateProfile = currentUserProfile
+    if (gateProfile == null) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding(),
+            contentAlignment = Alignment.Center
+        ) {
+            CircularProgressIndicator(color = ext.accentBlue)
+        }
+        return
+    }
+
+    if (!gateProfile.hasAcceptedCurrentLegalBundle()) {
+        BackHandler(enabled = true) {
+            // Consent requires an explicit decision via Accept or Decline buttons.
+        }
+        FirstUseLegalConsentGateScreen(
+            isSubmitting = isSubmittingLegalConsent,
+            errorMessage = legalConsentError,
+            onAcceptAndContinue = { optionalOptIn ->
+                isSubmittingLegalConsent = true
+                legalConsentError = null
+                scope.launch {
+                    val appVer = updateManager?.getCurrentVersionName() ?: BuildConfig.VERSION_NAME
+                    val res = repository.saveLegalConsentBundle(
+                        userId = currentUserId,
+                        optionalOptIn = optionalOptIn,
+                        appVersionName = appVer
+                    )
+                    isSubmittingLegalConsent = false
+                    if (res.isFailure) {
+                        legalConsentError = sanitizeUserErrorMessage(
+                            res.exceptionOrNull(),
+                            "Yasal onay kaydedilemedi. Lütfen internet bağlantınızı kontrol edip tekrar deneyin."
+                        )
+                    }
+                }
+            },
+            onDeclineAndSignOut = {
+                appSignOut(
+                    credentialManager = credentialManager,
+                    scope = scope,
+                    onSignOutComplete = onSignOut
+                )
+            }
+        )
+        return
+    }
+
     val approvedTeams by remember {
         repository.observeDiscoverableTeams()
     }.collectAsState(initial = emptyList())
@@ -808,7 +868,8 @@ fun MainScreen(
                                             letterSpacing = 0.4.sp,
                                             color = MaterialTheme.colorScheme.onSurface,
                                             maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false)
                                         )
                                     }
                                 }
@@ -1335,15 +1396,13 @@ fun TeamNotificationsDialog(
                     ) {
                         IconButton(
                             onClick = { showPrefsDialog = true },
-                            modifier = Modifier
-                                .size(36.dp)
-                                .testTag("notification_settings_button")
+                            modifier = Modifier.testTag("notification_settings_button")
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Tune,
                                 contentDescription = "Bildirim Tercihleri",
                                 tint = ext.accentBlue,
-                                modifier = Modifier.size(18.dp)
+                                modifier = Modifier.size(20.dp)
                             )
                         }
                         if (unreadCount > 0) {
@@ -1353,13 +1412,13 @@ fun TeamNotificationsDialog(
                                     containerColor = ext.accentBlueContainer,
                                     contentColor = ext.accentBlue
                                 ),
-                                shape = RoundedCornerShape(8.dp),
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                                modifier = Modifier.height(34.dp)
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                modifier = Modifier.heightIn(min = 48.dp)
                             ) {
-                                Icon(imageVector = Icons.Default.DoneAll, contentDescription = null, modifier = Modifier.size(14.dp))
+                                Icon(imageVector = Icons.Default.DoneAll, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(4.dp))
-                                Text("Tümünü Oku", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                Text("Tümünü Oku", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                             }
                         }
                     }
@@ -1752,11 +1811,18 @@ private fun NotificationPrefRow(
     onCheckedChange: (Boolean) -> Unit
 ) {
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
-        Text(text = label, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurface)
+        Text(
+            text = label,
+            fontSize = 13.sp,
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.weight(1f).padding(end = 8.dp)
+        )
         Switch(checked = checked, onCheckedChange = onCheckedChange)
     }
 }

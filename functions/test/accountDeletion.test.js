@@ -5,6 +5,7 @@ const {
   extractBearerToken,
   collectAffectedTeamIdsForDeletedUser,
   selectOwnedStorageObjectNames,
+  collectOwnedStorageObjectNamesPaginated,
   buildConfidentialUgcReportAlertPayload
 } = require("../lib/accountDeletion");
 
@@ -47,6 +48,29 @@ test("selectOwnedStorageObjectNames filters by ownerId and ignores local: prefix
   ]);
 });
 
+test("collectOwnedStorageObjectNamesPaginated traverses every page before selecting owned files", async () => {
+  const pages = {
+    page1: {
+      files: [
+        { name: "teams/t1/p1_a.pdf", ownerId: "u1" },
+        { name: "teams/t1/p1_b.pdf", ownerId: "u2" }
+      ],
+      nextQuery: { pageToken: "page2" }
+    },
+    page2: {
+      files: [
+        { name: "teams/t1/p2_a.pdf", ownerId: "u1" }
+      ],
+      nextQuery: undefined
+    }
+  };
+  const names = await collectOwnedStorageObjectNamesPaginated(
+    async (q) => (q && q.pageToken ? pages[q.pageToken] : pages.page1),
+    "u1"
+  );
+  assert.deepEqual(names, ["teams/t1/p1_a.pdf", "teams/t1/p2_a.pdf"]);
+});
+
 test("buildConfidentialUgcReportAlertPayload omits reporter identity and targets team managers", () => {
   const payload = buildConfidentialUgcReportAlertPayload({
     reportId: "rep_42",
@@ -59,3 +83,4 @@ test("buildConfidentialUgcReportAlertPayload omits reporter identity and targets
   assert.equal(payload.teamId, "team_alpha");
   assert.ok(!payload.message.includes("reporter"));
 });
+

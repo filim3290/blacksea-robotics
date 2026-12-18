@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.offset
@@ -779,9 +780,7 @@ fun RoomsScreen(
                                 isSearchOpen = !isSearchOpen
                                 if (!isSearchOpen) searchQuery = ""
                             },
-                            modifier = Modifier
-                                .size(40.dp)
-                                .testTag("rooms_search_toggle_button")
+                            modifier = Modifier.testTag("rooms_search_toggle_button")
                         ) {
                             Icon(
                                 imageVector = if (isSearchOpen) Icons.Default.Close else Icons.Default.Search,
@@ -790,6 +789,16 @@ fun RoomsScreen(
                             )
                         }
                     }
+
+                    Text(
+                        text = "Güvenlik: TCKN, telefon, ev adresi veya okul no gibi kişisel bilgileri paylaşmayın.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ext.textSecondary,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 3.dp)
+                            .testTag("rooms_pii_notice")
+                    )
 
                     if (isSearchOpen) {
                         OutlinedTextField(
@@ -1034,10 +1043,9 @@ fun RoomsScreen(
                         )
                     }
                     IconButton(
-                        onClick = { replyingTo = null },
-                        modifier = Modifier.size(24.dp)
+                        onClick = { replyingTo = null }
                     ) {
-                        Icon(imageVector = Icons.Default.Close, contentDescription = "Kapat", modifier = Modifier.size(16.dp))
+                        Icon(imageVector = Icons.Default.Close, contentDescription = "Kapat", modifier = Modifier.size(18.dp))
                     }
                 }
             }
@@ -1066,10 +1074,9 @@ fun RoomsScreen(
                             attachedFileName = ""
                             attachedFileType = ""
                             attachedFileContent = ""
-                        },
-                        modifier = Modifier.size(20.dp)
+                        }
                     ) {
-                        Icon(imageVector = Icons.Default.Close, contentDescription = "Kaldır", modifier = Modifier.size(14.dp))
+                        Icon(imageVector = Icons.Default.Close, contentDescription = "Kaldır", modifier = Modifier.size(18.dp))
                     }
                 }
             }
@@ -1117,8 +1124,7 @@ fun RoomsScreen(
                             audioRecorder.cancelRecording()
                             isRecordingVoice = false
                             recordDurationSeconds = 0
-                        },
-                        modifier = Modifier.size(40.dp)
+                        }
                     ) {
                         Icon(
                             imageVector = Icons.Default.Delete,
@@ -1211,6 +1217,7 @@ fun RoomsScreen(
                             }
                         },
                         modifier = Modifier
+                            .minimumInteractiveComponentSize()
                             .size(44.dp)
                             .background(ElectricBlue, CircleShape)
                     ) {
@@ -1337,6 +1344,7 @@ fun RoomsScreen(
                             }
                         },
                         modifier = Modifier
+                            .minimumInteractiveComponentSize()
                             .size(44.dp)
                             .background(ElectricBlue, CircleShape)
                             .testTag("send_message_button")
@@ -2312,30 +2320,35 @@ fun MessageItemBubble(
                                     if (!isSelectionMode) {
                                         Row(verticalAlignment = Alignment.CenterVertically) {
                                             Surface(
-                                                shape = RoundedCornerShape(6.dp),
+                                                shape = RoundedCornerShape(8.dp),
                                                 color = (if (isMyMessage) Color.White else ElectricBlue).copy(alpha = 0.15f),
-                                                modifier = Modifier.clickable { onOpenFile(projectFile) }
+                                                modifier = Modifier
+                                                    .heightIn(min = 48.dp)
+                                                    .clickable { onOpenFile(projectFile) }
                                             ) {
-                                                Text(
-                                                    text = "Aç",
-                                                    fontSize = 11.sp,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = if (isMyMessage) Color.White else ext.accentBlue,
-                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                                )
+                                                Box(
+                                                    contentAlignment = Alignment.Center,
+                                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                                ) {
+                                                    Text(
+                                                        text = "Aç",
+                                                        fontSize = 12.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = if (isMyMessage) Color.White else ext.accentBlue
+                                                    )
+                                                }
                                             }
                                             if (message.fileUrl.isNotBlank()) {
                                                 IconButton(
                                                     onClick = {
                                                         downloadFileToDevice(context, message.fileName.ifBlank { "dosya" }, message.fileUrl)
-                                                    },
-                                                    modifier = Modifier.size(28.dp)
+                                                    }
                                                 ) {
                                                     Icon(
                                                         imageVector = Icons.Default.Download,
                                                         contentDescription = "Cihaza İndir",
                                                         tint = if (isMyMessage) Color.White else ext.accentBlue,
-                                                        modifier = Modifier.size(16.dp)
+                                                        modifier = Modifier.size(18.dp)
                                                     )
                                                 }
                                             }

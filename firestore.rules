@@ -88,11 +88,20 @@ service cloud.firestore {
       );
     }
 
+    function isLegacyBsrFallbackUser() {
+      return isFounderEmail() ||
+        isBsrAuthorizedTeacherEmail() ||
+        (hasUserDoc() &&
+          userDataIsActive(getUserData()) &&
+          (!('activeTeamId' in getUserData()) || getUserData().get('activeTeamId', '') == 'blacksea_robotics') &&
+          !hasMembership('blacksea_robotics', request.auth.uid));
+    }
+
     function isActiveTeamMember(teamId) {
       return isAuthenticated() && isValidId(teamId) && (
         (hasMembership(teamId, request.auth.uid) &&
           membershipIsActive(getMembership(teamId, request.auth.uid))) ||
-        (teamId == 'blacksea_robotics' && isActiveUser())
+        (teamId == 'blacksea_robotics' && isLegacyBsrFallbackUser())
       );
     }
 
@@ -100,7 +109,7 @@ service cloud.firestore {
       return isAuthenticated() && isValidId(teamId) && (
         (hasMembership(teamId, request.auth.uid) &&
           membershipIsManager(getMembership(teamId, request.auth.uid))) ||
-        (teamId == 'blacksea_robotics' && isManager())
+        (teamId == 'blacksea_robotics' && (isFounderEmail() || isBsrAuthorizedTeacherEmail()))
       );
     }
 
@@ -261,7 +270,21 @@ service cloud.firestore {
          (!('termsAcceptedAt' in request.resource.data) ||
           (request.resource.data.termsAcceptedAt is timestamp && request.resource.data.termsAcceptedAt <= request.time)) &&
          (!('privacyAcceptedAt' in request.resource.data) ||
-          (request.resource.data.privacyAcceptedAt is timestamp && request.resource.data.privacyAcceptedAt <= request.time)))
+          (request.resource.data.privacyAcceptedAt is timestamp && request.resource.data.privacyAcceptedAt <= request.time)) &&
+         (!('legalBundleVersion' in request.resource.data) ||
+          (request.resource.data.legalBundleVersion is string && request.resource.data.legalBundleVersion.size() <= 40)) &&
+         (!('legalTermsVersion' in request.resource.data) ||
+          (request.resource.data.legalTermsVersion is string && request.resource.data.legalTermsVersion.size() <= 40)) &&
+         (!('legalPrivacyVersion' in request.resource.data) ||
+          (request.resource.data.legalPrivacyVersion is string && request.resource.data.legalPrivacyVersion.size() <= 40)) &&
+         (!('legalAiNoticeVersion' in request.resource.data) ||
+          (request.resource.data.legalAiNoticeVersion is string && request.resource.data.legalAiNoticeVersion.size() <= 40)) &&
+         (!('legalCommunityVersion' in request.resource.data) ||
+          (request.resource.data.legalCommunityVersion is string && request.resource.data.legalCommunityVersion.size() <= 40)) &&
+         (!('legalOptionalOptIn' in request.resource.data) ||
+          request.resource.data.legalOptionalOptIn is bool) &&
+         (!('legalConsentAcceptedAt' in request.resource.data) ||
+          (request.resource.data.legalConsentAcceptedAt is timestamp && request.resource.data.legalConsentAcceptedAt <= request.time)))
       );
 
       allow delete: if isOwner(userId) || (
@@ -606,6 +629,7 @@ service cloud.firestore {
              request.resource.data.role == 'Yetkili Öğretmen' &&
              !('Yönetici' in request.resource.data.roles)) ||
             (isActiveUser() &&
+             (!('activeTeamId' in getUserData()) || getUserData().get('activeTeamId', '') == 'blacksea_robotics') &&
              request.resource.data.status == 'active' &&
              request.resource.data.role != 'Yönetici' &&
              !('Yönetici' in request.resource.data.roles) &&
@@ -943,6 +967,48 @@ service cloud.firestore {
         isValidId(reportId) &&
         request.resource.data.status in ['open', 'reviewed', 'resolved'];
       allow delete: if isPlatformAdmin();
+    }
+
+    // --- IMMUTABLE LEGAL CONSENT & DISCLOSURE RECORDS ---
+    match /legal_consents/{consentId} {
+      allow get: if isAuthenticated() && isValidId(consentId) && (
+        resource.data.userId == request.auth.uid || isPlatformAdmin()
+      );
+      allow list: if isAuthenticated() && (
+        resource.data.userId == request.auth.uid || isPlatformAdmin()
+      );
+      allow create: if isAuthenticated() &&
+        isValidId(consentId) &&
+        request.resource.data.keys().hasAll([
+          'userId', 'docType', 'docVersion', 'effectiveDate',
+          'accepted', 'termsAccepted', 'privacyNoticeRead',
+          'optionalAnalyticsOptIn', 'appVersionName', 'acceptedAt'
+        ]) &&
+        !request.resource.data.keys().hasAny([
+          'ip', 'ipAddress', 'deviceId', 'deviceFingerprint', 'macAddress', 'imei'
+        ]) &&
+        request.resource.data.userId == request.auth.uid &&
+        request.resource.data.docType in [
+          'terms_of_use', 'privacy_kvkk_notice', 'ai_notice', 'community_rules'
+        ] &&
+        request.resource.data.docVersion is string &&
+        request.resource.data.docVersion.size() > 0 &&
+        request.resource.data.docVersion.size() <= 40 &&
+        request.resource.data.effectiveDate is string &&
+        request.resource.data.effectiveDate.size() > 0 &&
+        request.resource.data.effectiveDate.size() <= 40 &&
+        request.resource.data.accepted == true &&
+        request.resource.data.termsAccepted == true &&
+        request.resource.data.privacyNoticeRead == true &&
+        request.resource.data.optionalAnalyticsOptIn is bool &&
+        request.resource.data.appVersionName is string &&
+        request.resource.data.appVersionName.size() <= 40 &&
+        request.resource.data.acceptedAt is timestamp &&
+        request.resource.data.acceptedAt <= request.time;
+      allow update: if false;
+      allow delete: if isAuthenticated() && isValidId(consentId) && (
+        resource.data.userId == request.auth.uid || isPlatformAdmin()
+      );
     }
   }
 }

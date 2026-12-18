@@ -96,7 +96,7 @@ service firebase.storage {
         isBsrAuthorizedTeacherEmail() ||
         (userDocExists() &&
           userDataIsActive(userDoc()) &&
-          userDoc().get('activeTeamId', '') == 'blacksea_robotics' &&
+          (!('activeTeamId' in userDoc()) || userDoc().get('activeTeamId', '') == 'blacksea_robotics') &&
           !membershipDocExists('blacksea_robotics'));
     }
 

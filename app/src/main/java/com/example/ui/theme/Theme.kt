@@ -68,7 +68,7 @@ private val LightExtendedColors = BlackseaExtendedColors(
     codeBackground = Color(0xFFF8FAFC),
     codeHeaderBackground = Color(0xFFE2E8F0),
     codeTextColor = Color(0xFF0F172A),
-    codeLineNumberColor = Color(0xFF64748B)
+    codeLineNumberColor = Color(0xFF526075)
 )
 
 private val DarkExtendedColors = BlackseaExtendedColors(
@@ -98,7 +98,7 @@ private val DarkExtendedColors = BlackseaExtendedColors(
     codeBackground = Color(0xFF0B1120),
     codeHeaderBackground = Color(0xFF1E293B),
     codeTextColor = Color(0xFF7DD3FC),
-    codeLineNumberColor = Color(0xFF64748B)
+    codeLineNumberColor = Color(0xFF94A3B8)
 )
 
 val LocalBlackseaColors = staticCompositionLocalOf { LightExtendedColors }

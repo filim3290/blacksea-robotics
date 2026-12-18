@@ -3,71 +3,96 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Gizlilik Politikası — BlackSea Robotics</title>
+  <title>Gizlilik Politikası ve KVKK Aydınlatma Metni — BlackSea Robotics</title>
   <style>
-    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; line-height: 1.65; color: #1a1f2e; max-width: 820px; margin: 0 auto; padding: 28px 20px 64px; background: #f8fafc; }
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; line-height: 1.65; color: #1a1f2e; max-width: 860px; margin: 0 auto; padding: 28px 20px 64px; background: #f8fafc; }
     main { background: #ffffff; border: 1px solid #e2e8f0; border-radius: 16px; padding: 28px; box-shadow: 0 4px 16px rgba(15, 23, 42, 0.04); }
-    h1 { font-size: 1.75rem; margin-top: 0; color: #0f172a; }
-    h2 { font-size: 1.15rem; margin-top: 1.75rem; color: #1d4ed8; }
+    h1 { font-size: 1.7rem; margin-top: 0; color: #0f172a; }
+    h2 { font-size: 1.12rem; margin-top: 1.6rem; color: #1d4ed8; }
     p, li { font-size: 0.96rem; color: #334155; }
     .meta { font-size: 0.85rem; color: #64748b; margin-bottom: 1.25rem; }
-    .note { background: #eff6ff; border-left: 4px solid #2563eb; padding: 12px 16px; border-radius: 8px; margin-top: 16px; }
+    .note { background: #eff6ff; border-left: 4px solid #2563eb; padding: 12px 16px; border-radius: 8px; margin-top: 18px; }
     nav { margin-bottom: 16px; font-size: 0.9rem; }
     nav a { color: #2563eb; text-decoration: none; margin-right: 16px; }
   </style>
 </head>
 <body>
   <nav>
-    <a href="privacy-policy.html">Gizlilik Politikası</a>
+    <a href="privacy-policy.html">Gizlilik &amp; KVKK</a>
     <a href="terms.html">Kullanım Koşulları</a>
     <a href="account-deletion.html">Hesap Silme</a>
   </nav>
   <main>
-    <h1>BlackSea Robotics — Gizlilik Politikası</h1>
-    <p class="meta">Son Güncelleme: Aralık 2026 • Sürüm: 2026.12.1</p>
+    <h1>BlackSea Robotics — Gizlilik Politikası ve KVKK Aydınlatma Metni</h1>
+    <p class="meta">Yürürlük Tarihi: 2026-12-18 • Sürüm: 2026.12.2</p>
     <p>
-      BlackSea Robotics ("Uygulama"), robotik takımlarının proje, görev, envanter, takvim ve ekip içi
-      iletişimini güvenli bir şekilde yönetmesi için geliştirilmiştir. Bu Gizlilik Politikası hangi verilerin
-      işlendiğini, neden kullanıldığını ve haklarınızı açıklar.
+      6698 sayılı Kişisel Verilerin Korunması Kanunu ("KVKK") ve Google Play Veri Güvenliği ilkeleri uyarınca hazırlanan bu metin, BlackSea Robotics Android uygulamasında ("Uygulama") kişisel verilerinizin nasıl işlendiğini şeffaf biçimde açıklar.
     </p>
 
-    <h2>1. Toplanan Veriler ve Kullanım Amaçları</h2>
-    <ul>
-      <li><strong>Kimlik ve Hesap Bilgileri (Firebase Authentication / Google ile Giriş):</strong> Ad, soyad, e-posta adresi, kullanıcı kimliği (UID) ve isteğe bağlı kullanıcı adı. Yalnızca kimlik doğrulama, takım üyeliği eşleştirme ve rol tabanlı yetkilendirme için kullanılır.</li>
-      <li><strong>Takım ve Çalışma Alanı Verileri (Cloud Firestore):</strong> Takım üyelikleri, görevler, projeler, test günlükleri, envanter kayıtları, fikir panosu girdileri, sohbet mesajları ve moderasyon/destek kayıtları. Veriler takım kimliği (<code>teamId</code>) bazında izole edilir; başka takımlar özel verilerinize erişemez.</li>
-      <li><strong>Dosyalar ve Medya (Firebase Storage):</strong> Takım içine yüklediğiniz belgeler, görseller ve sesli mesajlar yalnızca ilgili aktif takım üyelerinin erişimine açık olacak şekilde depolanır.</li>
-      <li><strong>Bildirim Belirteçleri (Firebase Cloud Messaging):</strong> Anlık görev, duyuru, moderasyon ve takım bildirimlerini iletmek amacıyla cihaz bildirim belirteci (FCM token) saklanır; çıkış yaptığınızda veya hesabınızı sildiğinizde kaldırılır.</li>
-      <li><strong>Uygulama Güvenliği ve Bütünlük (Firebase App Check):</strong> Yapay zeka ve sunucu kaynaklarını yetkisiz erişime karşı korumak için cihaz/uygulama bütünlük doğrulaması yapılır.</li>
-      <li><strong>Yapay Zeka Asistanı (Firebase AI Logic / Gemini):</strong> Yalnızca Yapay Zeka Asistanı ekranını aktif olarak kullandığınızda, sorduğunuz teknik soru ve kimlikten arındırılmış takım bağlamı (e-posta, UID veya kişisel kimlik bilgisi içermez) yanıt üretmek amacıyla işlenir.</li>
-    </ul>
-
-    <h2>2. Kullanıcı İçeriği Güvenliği, Bildirimler ve Engelleme</h2>
-    <p>
-      Ekip içi sohbetlerde, fikirlerde, yorumlarda ve dosya paylaşımlarında zararlı içerikleri bildirebilir
-      ve istenmeyen kullanıcıları tek dokunuşla engelleyebilirsiniz. Bildirimler gizli tutulur; bildirilen
-      kullanıcı kimin bildirdiğini göremez.
-    </p>
-
-    <h2>3. Veri Saklama ve Hesap Silme Hakkı</h2>
-    <p>
-      Kullanıcılar uygulama içindeki <strong>Profil &gt; Hesabımı Kalıcı Olarak Sil</strong> adımından veya
-      <a href="account-deletion.html">Hesap Silme Yönergesi</a> sayfasındaki adımları izleyerek hesaplarının ve ilişkili kişisel
-      verilerinin (profil, takım üyelikleri, FCM bildirim belirteçleri, destek kayıtları ve sahip oldukları depolama dosyaları)
-      kalıcı olarak silinmesini talep edebilirler.
-    </p>
-
-    <h2>4. Çocukların Gizliliği ve İletişim</h2>
-    <p>
-      Okul ve yarışma takımlarıyla çalışırken platform yöneticileri ile yetkili öğretmenler takım güvenliğini denetler.
-      Verileriniz reklam amacıyla üçüncü taraflara satılmaz veya paylaşılmaz.
-    </p>
-
+    <h2>Madde 1 — Veri Sorumlusu Kimliği</h2>
     <div class="note">
-      <strong>İletişim ve Yayın Bilgisi:</strong><br />
-      Veri Sorumlusu / Geliştirici: BlackSea Robotics<br />
-      Gizlilik ve Veri Talepleri E-postası: <strong>[TAMAMLANACAK: resmi geliştirici destek e-posta adresi]</strong><br />
-      Genel Web Sitesi: <strong>[TAMAMLANACAK: resmi HTTPS alan adı]</strong>
+      Unvan / Geliştirici: <strong>[TAMAMLANACAK: resmi geliştirici / kurum unvanı]</strong><br />
+      Adres: <strong>[TAMAMLANACAK: resmi tebligat adresi]</strong><br />
+      Gizlilik ve KVKK Başvuru E-postası: <strong>[TAMAMLANACAK: resmi geliştirici destek e-posta adresi]</strong><br />
+      Web Alanı: <strong>[TAMAMLANACAK: resmi HTTPS alan adı]</strong>
     </div>
+
+    <h2>Madde 2 — İşlenen Kimlik ve Hesap Verileri</h2>
+    <p>Google ile Giriş (Firebase Authentication / Android Credential Manager) sırasında ad, soyad, e-posta adresi, profil fotoğrafı URL'si ve benzersiz kullanıcı kimliği (UID) alınır.</p>
+
+    <h2>Madde 3 — Takım Üyeliği ve Çalışma Alanı Verileri</h2>
+    <p>Cloud Firestore üzerinde takım başvurularınız, rol/alt ekip bilgileriniz, mesajlarınız, fikir panosu girdileriniz, görevleriniz, robot projeleriniz, envanter kayıtlarınız, takvim etkinlikleriniz, moderasyon raporlarınız ve destek talepleriniz takım kimliği (<code>teamId</code>) bazında izole olarak işlenir.</p>
+
+    <h2>Madde 4 — Yüklenen Dosyalar ve Medya Verileri</h2>
+    <p>Sohbet, görev, robot laboratuvarı, envanter veya dosya paylaşım alanlarına yüklediğiniz belgeler, görseller ve sesli notlar Firebase Storage üzerinde yalnızca ilgili aktif takım üyelerinin erişimine açık tutulur.</p>
+
+    <h2>Madde 5 — Bildirim Belirteçleri (FCM)</h2>
+    <p>Anlık takım, görev ve moderasyon bildirimleri için Firebase Cloud Messaging kayıt belirteci ve uygulama sürümü <code>users/{uid}/fcm_tokens</code> altında saklanır; çıkışta ve hesap silmede temizlenir.</p>
+
+    <h2>Madde 6 — Uygulama Güvenliği ve Bütünlük (App Check)</h2>
+    <p>Yetkisiz erişim ve kötüye kullanımı engellemek için Firebase App Check cihaz/uygulama bütünlük doğrulaması uygulanır.</p>
+
+    <h2>Madde 7 — Yapay Zeka (Firebase AI Logic / Gemini) Veri İşleme</h2>
+    <p>Yapay Zeka Asistanı kullanıldığında yalnızca teknik sorunuz, opsiyonel görsel ve e-posta/UID içermeyen anonimleştirilmiş takım özetiniz yanıt üretimi için işlenir. Kullanıcılar bu alana TCKN, telefon, ev adresi veya okul numarası gibi kişisel veriler girmemelidir.</p>
+
+    <h2>Madde 8 — Hukuki Onay Kayıtları ve Veri Minimizasyonu</h2>
+    <p>İlk kullanım aydınlatma ve koşul onayları yalnızca belge türü, sürüm, yürürlük tarihi, uygulama sürümü, isteğe bağlı tercih durumu ve sunucu zaman damgası olarak <code>legal_consents</code> koleksiyonunda saklanır. IP adresi, IMEI, MAC adresi veya cihaz parmak izi kaydedilmez.</p>
+
+    <h2>Madde 9 — İsteğe Bağlı Tercihler ile Aydınlatma Ayrımı</h2>
+    <p>Aydınlatma Metninin okunması ve hizmetin sunulması için zorunlu olmayan isteğe bağlı tercih kutucuğu birbirinden ayrılmıştır; isteğe bağlı kutucuğu işaretlemeden uygulamayı tam olarak kullanabilirsiniz.</p>
+
+    <h2>Madde 10 — İşleme Amaçları ve Reklam Yasağı</h2>
+    <p>Verileriniz yalnızca kimlik doğrulama, izole takım içi iş birliği, güvenlik moderasyonu, bildirim iletimi ve yapay zeka teknik destek yanıtı üretimi için işlenir. Reklam, profilleme veya veri satışı yapılmaz.</p>
+
+    <h2>Madde 11 — KVKK Madde 5 ve 6 Hukuki Sebepleri</h2>
+    <p>İşlemler; sözleşmenin kurulması ve ifası (m.5/2-c), hukuki yükümlülük (m.5/2-ç), bir hakkın tesisi/kullanılması (m.5/2-e), meşru menfaat (m.5/2-f) ve yalnızca isteğe bağlı tercihlerde açık rıza (m.5/1) hukuki sebeplerine dayanır.</p>
+
+    <h2>Madde 12 — Toplama Yöntemleri</h2>
+    <p>Elektronik ortamda uygulama formları, Google ile Giriş OAuth/OIDC akışı, Android Photo Picker / dosya seçici ve Firebase SDK'ları aracılığıyla toplanır.</p>
+
+    <h2>Madde 13 — Verilerin Aktarılması</h2>
+    <p>Google Firebase ve Google Cloud altyapısı üzerinden hizmet sunumu nedeniyle yurt dışı bulut aktarımı gerçekleşebilir (KVKK m.9). Takım içi paylaşımlar yalnızca kendi aktif takım üyelerinize görünür.</p>
+
+    <h2>Madde 14 — Android İzinleri</h2>
+    <p>Yalnızca ağ erişimi, kullanıcı onaylarsa bildirim izni ve yalnızca ses kaydı başlatıldığında mikrofon izni kullanılır. Galeri seçimleri izin gerektirmeyen Android Photo Picker üzerinden yürütülür.</p>
+
+    <h2>Madde 15 — 18 Yaş Altı Öğrencilerin Korunması</h2>
+    <p>Okul ve yarışma takımlarında görev alan 18 yaş altı öğrencilerin güvenliği için öğretmen/kaptan moderasyonu, gizli içerik bildirme ve kullanıcı engelleme araçları sağlanır; kişisel iletişim bilgisi paylaşmamaya yönelik uyarılar gösterilir.</p>
+
+    <h2>Madde 16 — Saklama Süreleri</h2>
+    <p>Veriler hesabınız aktif olduğu sürece ve yasal yükümlülüklerin gerektirdiği süre boyunca saklanır.</p>
+
+    <h2>Madde 17 — Kendi Kendine Kalıcı Hesap Silme</h2>
+    <p>Uygulamadaki <strong>Profil &gt; Hesabımı Kalıcı Olarak Sil</strong> adımından veya <a href="account-deletion.html">Hesap Silme Yönergesi</a> üzerinden Authentication hesabınızı, profil belgenizi, üyeliklerinizi, FCM belirteçlerinizi, bildirimlerinizi, destek kayıtlarınızı, <code>legal_consents</code> kayıtlarınızı ve Storage dosyalarınızı kalıcı olarak silebilirsiniz.</p>
+
+    <h2>Madde 18 — KVKK Madde 11 Hakları</h2>
+    <p>Kişisel verilerinizin işlenip işlenmediğini öğrenme, bilgi talep etme, düzeltilmesini, silinmesini veya yok edilmesini isteme ve kanuna aykırı işleme halinde zararın giderilmesini talep etme haklarına sahipsiniz.</p>
+
+    <h2>Madde 19 — Başvuru Yöntemi</h2>
+    <p>Başvurularınızı uygulama içi Destek Merkezinden veya <strong>[TAMAMLANACAK: resmi geliştirici destek e-posta adresi]</strong> adresinden iletebilirsiniz.</p>
+
+    <h2>Madde 20 — Güncellemeler</h2>
+    <p>Aydınlatma metni güncellendiğinde yeni sürüm numarası ve tarih yayımlanır.</p>
   </main>
 </body>
 </html>

@@ -20,12 +20,18 @@ import com.example.model.TeamTaskPriority
 import com.example.model.TeamTaskStatus
 import com.example.model.TeamType
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseNetworkException
 import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
+import com.google.firebase.ai.type.Content
+import com.google.firebase.ai.type.ContentBlockedException
 import com.google.firebase.ai.type.HarmBlockThreshold
 import com.google.firebase.ai.type.HarmCategory
+import com.google.firebase.ai.type.InvalidStateException
+import com.google.firebase.ai.type.PromptBlockedException
 import com.google.firebase.ai.type.QuotaExceededException
 import com.google.firebase.ai.type.RequestTimeoutException
+import com.google.firebase.ai.type.ResponseStoppedException
 import com.google.firebase.ai.type.SafetySetting
 import com.google.firebase.ai.type.Schema
 import com.google.firebase.ai.type.ServerException
@@ -33,6 +39,8 @@ import com.google.firebase.ai.type.ThinkingLevel
 import com.google.firebase.ai.type.content
 import com.google.firebase.ai.type.generationConfig
 import com.google.firebase.ai.type.thinkingConfig
+import com.google.firebase.auth.FirebaseAuthException
+import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
@@ -43,13 +51,239 @@ import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import org.json.JSONException
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
+import java.net.ConnectException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import kotlin.math.max
 import kotlin.math.roundToInt
+
+const val AI_MAX_PROMPT_CHARS = 2000
+
+class MalformedStructuredOutputException(
+    message: String,
+    cause: Throwable? = null
+) : IllegalStateException(message, cause)
+
+sealed interface AiFailureReason {
+    val userMessage: String
+
+    data class Offline(
+        override val userMessage: String = "İnternet bağlantısı yok. Bağlantınızı kontrol edip tekrar deneyin."
+    ) : AiFailureReason
+
+    data class Timeout(
+        override val userMessage: String = "Yapay zekâ yanıtı zaman aşımına uğradı. Lütfen tekrar deneyin."
+    ) : AiFailureReason
+
+    data class AppCheckForbidden(
+        override val userMessage: String = "Uygulama güvenlik doğrulaması (App Check) başarısız oldu. Uygulamayı güncelleyip tekrar deneyin."
+    ) : AiFailureReason
+
+    data class Unauthenticated(
+        override val userMessage: String = "Oturum doğrulanamadı veya süresi doldu. Lütfen tekrar giriş yapın."
+    ) : AiFailureReason
+
+    data class ModelNotFound(
+        override val userMessage: String = "Yapay zekâ modeli geçici olarak bulunamadı. Lütfen daha sonra tekrar deneyin."
+    ) : AiFailureReason
+
+    data class QuotaExceeded(
+        override val userMessage: String = "Yapay zekâ kullanım kotası geçici olarak doldu. Kısa bir süre sonra tekrar deneyin."
+    ) : AiFailureReason
+
+    data class ServiceUnavailable(
+        override val userMessage: String = "Yapay zekâ servisi şu anda yoğun veya erişilemiyor. Lütfen tekrar deneyin."
+    ) : AiFailureReason
+
+    data class InvalidRequest(
+        override val userMessage: String = "İstek veya içerik güvenlik/biçim kuralları nedeniyle işlenemedi. Sorunuzu düzenleyip tekrar deneyin."
+    ) : AiFailureReason
+
+    data class MalformedStructuredJson(
+        override val userMessage: String = "Yapay zekâ taslak yanıtı okunamadı. İsteğinizi biraz daha açık yazıp tekrar deneyin."
+    ) : AiFailureReason
+
+    data class DataLayerError(
+        override val userMessage: String = "Takım verilerine erişilirken bir veri hatası oluştu. Yetkinizi ve bağlantınızı kontrol edin."
+    ) : AiFailureReason
+
+    data class Unknown(
+        override val userMessage: String = "Yapay zekâ yanıtı alınamadı. Lütfen kısa süre sonra tekrar deneyin."
+    ) : AiFailureReason
+}
+
+fun classifyAiFailure(throwable: Throwable?): AiFailureReason {
+    if (throwable == null) return AiFailureReason.Unknown()
+
+    val chain = generateSequence(throwable) { it.cause }.take(6).toList()
+    val combinedMsg = chain.mapNotNull { it.message }
+        .joinToString(" | ")
+        .lowercase(Locale.ROOT)
+
+    // 1. Timeout
+    if (chain.any {
+            it is TimeoutCancellationException ||
+                it is RequestTimeoutException ||
+                it is SocketTimeoutException
+        } || "timeout" in combinedMsg || "timed out" in combinedMsg || "deadline exceeded" in combinedMsg
+    ) {
+        return AiFailureReason.Timeout()
+    }
+
+    // 2. Offline / Network unreachable
+    if (chain.any {
+            it is UnknownHostException ||
+                it is ConnectException ||
+                it is FirebaseNetworkException
+        } || "unable to resolve host" in combinedMsg ||
+        "network is unreachable" in combinedMsg ||
+        "failed to connect" in combinedMsg ||
+        "no address associated" in combinedMsg ||
+        "offline" in combinedMsg ||
+        "internet" in combinedMsg
+    ) {
+        return AiFailureReason.Offline()
+    }
+
+    // 3. Malformed structured JSON
+    if (chain.any { it is MalformedStructuredOutputException || it is JSONException }) {
+        return AiFailureReason.MalformedStructuredJson()
+    }
+
+    // 4. App Check / 403 attestation
+    if ("app check" in combinedMsg ||
+        "appcheck" in combinedMsg ||
+        "attestation" in combinedMsg ||
+        Regex("\\b403\\b").containsMatchIn(combinedMsg)
+    ) {
+        return AiFailureReason.AppCheckForbidden()
+    }
+
+    // 5. Auth / 401
+    if (chain.any { it is FirebaseAuthException } ||
+        Regex("\\b401\\b").containsMatchIn(combinedMsg) ||
+        "unauthenticated" in combinedMsg ||
+        "not signed in" in combinedMsg ||
+        "id token" in combinedMsg ||
+        "oturum" in combinedMsg
+    ) {
+        return AiFailureReason.Unauthenticated()
+    }
+
+    // 6. Model not found / 404
+    if (Regex("\\b404\\b").containsMatchIn(combinedMsg) ||
+        "not_found" in combinedMsg ||
+        "model not found" in combinedMsg ||
+        "is not found for api version" in combinedMsg
+    ) {
+        return AiFailureReason.ModelNotFound()
+    }
+
+    // 7. Quota / 429
+    if (chain.any { it is QuotaExceededException } ||
+        Regex("\\b429\\b").containsMatchIn(combinedMsg) ||
+        "resource_exhausted" in combinedMsg ||
+        "resource exhausted" in combinedMsg ||
+        "quota" in combinedMsg ||
+        "rate limit" in combinedMsg ||
+        "too many requests" in combinedMsg
+    ) {
+        return AiFailureReason.QuotaExceeded()
+    }
+
+    // 8. Firestore / Data layer
+    if (chain.any { it is FirebaseFirestoreException } ||
+        "firestore" in combinedMsg ||
+        "permission_denied" in combinedMsg
+    ) {
+        return AiFailureReason.DataLayerError()
+    }
+
+    // 9. Content / safety / 400 invalid request
+    if (chain.any { it is PromptBlockedException || it is ContentBlockedException }) {
+        return AiFailureReason.InvalidRequest(
+            "Bu istek güvenlik filtresi nedeniyle engellendi. Lütfen yalnızca teknik robotik sorusu yazın."
+        )
+    }
+    if (chain.any { it is ResponseStoppedException }) {
+        return AiFailureReason.InvalidRequest(
+            "Yanıt güvenlik veya uzunluk sınırına takıldı. Sorunuzu biraz daha kısa sorarak tekrar deneyin."
+        )
+    }
+    if (chain.any { it is InvalidStateException || it is IllegalArgumentException } ||
+        Regex("\\b400\\b").containsMatchIn(combinedMsg) ||
+        "invalid_argument" in combinedMsg ||
+        "karakter" in combinedMsg
+    ) {
+        return AiFailureReason.InvalidRequest()
+    }
+
+    // 10. Server 503 / 500 / 502 / 504 unavailable
+    if (chain.any { it is ServerException } ||
+        Regex("\\b50[0234]\\b").containsMatchIn(combinedMsg) ||
+        "unavailable" in combinedMsg ||
+        "overloaded" in combinedMsg ||
+        "high demand" in combinedMsg ||
+        "service unavailable" in combinedMsg
+    ) {
+        return AiFailureReason.ServiceUnavailable()
+    }
+
+    return AiFailureReason.Unknown()
+}
+
+fun sanitizeAiExceptionMessage(throwable: Throwable?): String =
+    classifyAiFailure(throwable).userMessage
+
+/**
+ * Normalizes chat history into strictly alternating ("user", "model") pairs ending on a "model"
+ * turn so `GenerativeModel.startChat(history)` always matches Gemini's role alternation contract.
+ */
+fun normalizeAlternatingChatHistory(
+    history: List<Pair<Boolean, String>>,
+    maxTurns: Int = 8
+): List<Pair<String, String>> {
+    if (history.isEmpty() || maxTurns <= 0) return emptyList()
+    val merged = mutableListOf<Pair<String, String>>()
+    for ((isUser, rawText) in history) {
+        val text = rawText.trim().take(1200)
+        if (text.isBlank()) continue
+        val role = if (isUser) "user" else "model"
+        val prev = merged.lastOrNull()
+        if (prev != null && prev.first == role) {
+            merged[merged.lastIndex] = role to "${prev.second}\n$text".take(1500)
+        } else {
+            merged.add(role to text)
+        }
+    }
+    while (merged.isNotEmpty() && merged.first().first != "user") {
+        merged.removeAt(0)
+    }
+    while (merged.isNotEmpty() && merged.last().first != "model") {
+        merged.removeAt(merged.lastIndex)
+    }
+    val bounded = merged.takeLast(maxTurns).toMutableList()
+    while (bounded.isNotEmpty() && bounded.first().first != "user") {
+        bounded.removeAt(0)
+    }
+    while (bounded.isNotEmpty() && bounded.last().first != "model") {
+        bounded.removeAt(bounded.lastIndex)
+    }
+    return bounded
+}
+
+fun buildAlternatingChatContents(
+    history: List<Pair<Boolean, String>>,
+    maxTurns: Int = 8
+): List<Content> = normalizeAlternatingChatHistory(history, maxTurns).map { (role, text) ->
+    content(role = role) { text(text) }
+}
 
 /**
  * Parses Gemini structured JSON output directly into [AiDraftAction].
@@ -228,6 +462,7 @@ class RoboticsAiRepository {
 
     companion object {
         private const val TAG = "RoboticsAiRepository"
+        const val MAX_PROMPT_CHARS = AI_MAX_PROMPT_CHARS
         const val PRIMARY_MODEL_NAME = "gemini-4-hydrogen"
         const val FALLBACK_MODEL_NAME = "gemini-3.5-flash-lite"
         const val PRIMARY_TIMEOUT_MS = 25_000L
@@ -392,19 +627,18 @@ class RoboticsAiRepository {
         userMessage: String,
         attachedBitmap: Bitmap? = null
     ): Flow<String> = flow {
-        val prompt = buildString {
+        val cleanQuestion = userMessage.trim()
+        if (cleanQuestion.length > MAX_PROMPT_CHARS) {
+            throw IllegalArgumentException("Mesaj en fazla $MAX_PROMPT_CHARS karakter olabilir.")
+        }
+
+        val chatHistory = buildAlternatingChatContents(history = history, maxTurns = 8)
+        val turnPrompt = buildString {
             appendLine("=== YALNIZCA AKTİF TAKIM VERİLERİ ===")
             appendLine(teamContext)
-            if (history.isNotEmpty()) {
-                appendLine()
-                appendLine("=== SON SOHBET GEÇMİŞİ ===")
-                history.takeLast(6).forEach { (isUser, msg) ->
-                    appendLine("${if (isUser) "Üye" else "Asistan"}: ${msg.take(600)}")
-                }
-            }
             appendLine()
             appendLine("=== KULLANICI SORUSU ===")
-            appendLine(userMessage.trim())
+            appendLine(cleanQuestion)
             if (attachedBitmap != null) {
                 appendLine()
                 appendLine("=== GÖRSEL İNCELEME TALİMATI ===")
@@ -412,17 +646,18 @@ class RoboticsAiRepository {
             }
         }
 
-        val inputContent = content {
+        val currentTurnContent = content(role = "user") {
             if (attachedBitmap != null) {
                 image(attachedBitmap)
             }
-            text(prompt)
+            text(turnPrompt)
         }
 
         var emittedAnyFromPrimary = false
         try {
             withTimeout(PRIMARY_TIMEOUT_MS) {
-                primaryChatModel.generateContentStream(inputContent).collect { chunk ->
+                val chat = primaryChatModel.startChat(history = chatHistory)
+                chat.sendMessageStream(currentTurnContent).collect { chunk ->
                     val part = chunk.text.orEmpty()
                     if (part.isNotEmpty()) {
                         emittedAnyFromPrimary = true
@@ -437,7 +672,8 @@ class RoboticsAiRepository {
             withTimeout(FALLBACK_TIMEOUT_MS) {
                 emitAll(
                     flow {
-                        fallbackChatModel.generateContentStream(inputContent).collect { chunk ->
+                        val fallbackChat = fallbackChatModel.startChat(history = chatHistory)
+                        fallbackChat.sendMessageStream(currentTurnContent).collect { chunk ->
                             val part = chunk.text.orEmpty()
                             if (part.isNotEmpty()) emit(part)
                         }
@@ -454,7 +690,8 @@ class RoboticsAiRepository {
             withTimeout(FALLBACK_TIMEOUT_MS) {
                 emitAll(
                     flow {
-                        fallbackChatModel.generateContentStream(inputContent).collect { chunk ->
+                        val fallbackChat = fallbackChatModel.startChat(history = chatHistory)
+                        fallbackChat.sendMessageStream(currentTurnContent).collect { chunk ->
                             val part = chunk.text.orEmpty()
                             if (part.isNotEmpty()) emit(part)
                         }
@@ -469,6 +706,11 @@ class RoboticsAiRepository {
         userRequest: String,
         attachedBitmap: Bitmap? = null
     ): AiDraftAction {
+        val cleanRequest = userRequest.trim()
+        if (cleanRequest.length > MAX_PROMPT_CHARS) {
+            throw IllegalArgumentException("Mesaj en fazla $MAX_PROMPT_CHARS karakter olabilir.")
+        }
+
         val prompt = """
             Kullanıcının doğal dildeki isteğini (ve varsa eklenen görseli) incele ve aktif takım için uygun tek bir aksiyon taslağı JSON üret:
             - Görev / iş / yapılacak isteniyorsa kind="task"
@@ -479,7 +721,7 @@ class RoboticsAiRepository {
             $teamContext
 
             Kullanıcı isteği:
-            ${userRequest.trim()}
+            $cleanRequest
         """.trimIndent()
 
         val inputContent = content {
@@ -500,8 +742,12 @@ class RoboticsAiRepository {
             sb.toString().trim()
         }
         if (jsonText.isBlank()) {
-            throw IllegalStateException("Yapay zekâ boş taslak yanıtı döndürdü.")
+            throw MalformedStructuredOutputException("Yapay zekâ boş taslak yanıtı döndürdü.")
         }
-        return parseAiDraftJson(jsonText)
+        return try {
+            parseAiDraftJson(jsonText)
+        } catch (e: JSONException) {
+            throw MalformedStructuredOutputException("Yapay zekâ taslak JSON ayrıştırılamadı.", e)
+        }
     }
 }

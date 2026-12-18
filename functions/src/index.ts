@@ -10,8 +10,8 @@ import { logger } from "firebase-functions";
 import {
   buildConfidentialUgcReportAlertPayload,
   collectAffectedTeamIdsForDeletedUser,
-  extractBearerToken,
-  selectOwnedStorageObjectNames
+  collectOwnedStorageObjectNamesPaginated,
+  extractBearerToken
 } from "./accountDeletion";
 import {
   FIRESTORE_DATABASE_ID,
@@ -586,13 +586,15 @@ export const deleteUserAccount = onRequest(
         membershipsSnap,
         watchersSnap,
         ticketsSnap,
-        notificationsSnap
+        notificationsSnap,
+        legalConsentsSnap
       ] = await Promise.all([
         userRef.collection("fcm_tokens").get(),
         db.collection("team_memberships").where("userId", "==", uid).get(),
         db.collection("team_reopen_watchers").where("userId", "==", uid).get(),
         db.collection("support_tickets").where("userId", "==", uid).get(),
-        db.collection("notifications").where("recipientUserId", "==", uid).get()
+        db.collection("notifications").where("recipientUserId", "==", uid).get(),
+        db.collection("legal_consents").where("userId", "==", uid).get()
       ]);
 
       const affectedTeamIds = collectAffectedTeamIdsForDeletedUser(
@@ -607,15 +609,24 @@ export const deleteUserAccount = onRequest(
         uid
       );
 
-      // Delete owned Storage objects cleanly without blocking if bucket is empty or has no matches
+      // Delete all owned Storage objects across paginated pages cleanly
       try {
         const bucket = storage.bucket();
-        const [files] = await bucket.getFiles({ maxResults: 500 });
-        const ownedNames = selectOwnedStorageObjectNames(
-          files.map((f) => ({
-            name: f.name,
-            ownerId: typeof f.metadata?.metadata?.ownerId === "string" ? f.metadata.metadata.ownerId : ""
-          })),
+        const ownedNames = await collectOwnedStorageObjectNamesPaginated(
+          async (nextQuery) => {
+            const queryObj = (nextQuery as Record<string, unknown> | undefined) || {
+              maxResults: 500,
+              autoPaginate: false
+            };
+            const [files, nextPageQuery] = await bucket.getFiles(queryObj as never);
+            return {
+              files: files.map((f) => ({
+                name: f.name,
+                ownerId: typeof f.metadata?.metadata?.ownerId === "string" ? f.metadata.metadata.ownerId : ""
+              })),
+              nextQuery: nextPageQuery || undefined
+            };
+          },
           uid,
           extraPaths
         );
@@ -632,6 +643,7 @@ export const deleteUserAccount = onRequest(
         ...watchersSnap.docs.map((d) => d.ref),
         ...ticketsSnap.docs.map((d) => d.ref),
         ...notificationsSnap.docs.map((d) => d.ref),
+        ...legalConsentsSnap.docs.map((d) => d.ref),
         userRef
       ];
 

@@ -19,10 +19,35 @@
         "isSuperAdmin": { "type": "boolean" },
         "isPlatformAdmin": { "type": "boolean" },
         "activeTeamId": { "type": "string" },
+        "legalBundleVersion": { "type": "string" },
+        "legalTermsVersion": { "type": "string" },
+        "legalPrivacyVersion": { "type": "string" },
+        "legalAiNoticeVersion": { "type": "string" },
+        "legalCommunityVersion": { "type": "string" },
+        "legalOptionalOptIn": { "type": "boolean" },
+        "legalConsentAcceptedAt": { "type": "string", "format": "date-time" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["userId", "displayName", "email", "photoUrl", "createdAt", "updatedAt"]
+    },
+    "LegalConsent": {
+      "title": "LegalConsent",
+      "description": "Immutable owner-only legal disclosure and consent record without IP or device fingerprint",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "docType": { "type": "string", "enum": ["terms_of_use", "privacy_kvkk_notice", "ai_notice", "community_rules"] },
+        "docVersion": { "type": "string" },
+        "effectiveDate": { "type": "string" },
+        "accepted": { "type": "boolean" },
+        "termsAccepted": { "type": "boolean" },
+        "privacyNoticeRead": { "type": "boolean" },
+        "optionalAnalyticsOptIn": { "type": "boolean" },
+        "appVersionName": { "type": "string" },
+        "acceptedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "docType", "docVersion", "effectiveDate", "accepted", "termsAccepted", "privacyNoticeRead", "optionalAnalyticsOptIn", "appVersionName", "acceptedAt"]
     },
     "Team": {
       "title": "Team",
@@ -453,6 +478,10 @@
     "/team_reopen_watchers/{watchId}": {
       "schema": "TeamReopenWatch",
       "description": "Reopen notification subscriptions for suspended or under-review teams"
+    },
+    "/legal_consents/{consentId}": {
+      "schema": "LegalConsent",
+      "description": "Immutable owner-only legal disclosure and consent audit records"
     }
   }
 }

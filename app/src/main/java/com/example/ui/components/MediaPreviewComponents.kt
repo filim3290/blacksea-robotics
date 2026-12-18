@@ -393,8 +393,7 @@ fun MediaThumbnailPreview(
 
                     if (onDownload != null) {
                         IconButton(
-                            onClick = onDownload,
-                            modifier = Modifier.size(40.dp)
+                            onClick = onDownload
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Download,

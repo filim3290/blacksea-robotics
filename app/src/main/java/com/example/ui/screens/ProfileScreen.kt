@@ -23,11 +23,13 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ExitToApp
 import androidx.compose.material.icons.automirrored.filled.Logout
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Gavel
 import androidx.compose.material.icons.filled.Groups
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.PrivacyTip
 import androidx.compose.material.icons.filled.School
@@ -41,10 +43,12 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -70,6 +74,7 @@ import androidx.credentials.exceptions.GetCredentialCancellationException
 import com.example.R
 import com.example.data.BlackseaRepository
 import com.example.data.RecentLoginRequiredException
+import com.example.model.LegalDocumentType
 import com.example.model.PLATFORM_MAIN_TEAM_ID
 import com.example.model.TeamInfo
 import com.example.model.TeamMembership
@@ -78,6 +83,7 @@ import com.example.model.UserProfile
 import com.example.ui.components.AppUpdatesCard
 import com.example.ui.components.BlockedUsersDialog
 import com.example.ui.components.EditProfileDialog
+import com.example.ui.components.LegalDocumentReaderDialog
 import com.example.ui.components.PrivacyPolicyDialog
 import com.example.ui.components.TeamBadge
 import com.example.ui.components.TeamLogoBadge
@@ -129,6 +135,8 @@ fun ProfileScreen(
     var showBlockedUsersDialog by remember { mutableStateOf(false) }
     var showPrivacyDialog by remember { mutableStateOf(false) }
     var showTermsDialog by remember { mutableStateOf(false) }
+    var activeLegalDocToRead by remember { mutableStateOf<LegalDocumentType?>(null) }
+    var isUpdatingOptionalPref by remember { mutableStateOf(false) }
 
     val knownMemberships by remember(repository, activeTeam?.id) {
         if (repository != null && activeTeam != null) {
@@ -138,7 +146,7 @@ fun ProfileScreen(
         }
     }.collectAsState(initial = emptyList())
 
-    val isAdmin = activeMembership?.isManagerInTeam() == true || currentUserProfile?.isManagerAccount() == true
+    val isAdmin = activeMembership?.isManagerInTeam() == true || currentUserProfile?.isPlatformManagerAccount() == true
     val activeSubTeam = activeMembership?.subTeam?.ifBlank { currentUserProfile?.team }
         ?: (currentUserProfile?.team ?: TeamType.GENERAL.displayName)
     val activeRoles = activeMembership?.roles?.ifEmpty { currentUserProfile?.roles.orEmpty() }
@@ -566,6 +574,99 @@ fun ProfileScreen(
                     Spacer(modifier = Modifier.width(8.dp))
                     Text("Kullanım Koşulları", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                 }
+
+                OutlinedButton(
+                    onClick = { activeLegalDocToRead = LegalDocumentType.AI_NOTICE },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("profile_ai_notice_button"),
+                    shape = RoundedCornerShape(10.dp)
+                ) {
+                    Icon(imageVector = Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Yapay Zeka (AI) Bilgilendirmesi", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                }
+
+                OutlinedButton(
+                    onClick = { activeLegalDocToRead = LegalDocumentType.COMMUNITY_RULES },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("profile_community_rules_button"),
+                    shape = RoundedCornerShape(10.dp)
+                ) {
+                    Icon(imageVector = Icons.Default.Shield, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Topluluk ve Çocuk Güvenliği Kuralları", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                }
+
+                OutlinedButton(
+                    onClick = { activeLegalDocToRead = LegalDocumentType.ACCOUNT_DELETION_GUIDE },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("profile_account_deletion_guide_button"),
+                    shape = RoundedCornerShape(10.dp)
+                ) {
+                    Icon(imageVector = Icons.Default.Info, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Hesap ve Veri Silme Yönergesi", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                }
+
+                if (repository != null && currentUid.isNotBlank()) {
+                    HorizontalDivider(color = ext.cardBorder)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(end = 10.dp)
+                        ) {
+                            Text(
+                                text = "İsteğe Bağlı Deneyim İyileştirme Tercihi",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "Açık rıza niteliğindedir; istediğiniz zaman geri alabilirsiniz.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = ext.textSecondary
+                            )
+                        }
+                        Switch(
+                            checked = currentUserProfile?.legalOptionalOptIn == true,
+                            enabled = !isUpdatingOptionalPref,
+                            onCheckedChange = { newValue ->
+                                isUpdatingOptionalPref = true
+                                scope.launch {
+                                    val res = repository.updateLegalOptionalPreference(currentUid, newValue)
+                                    isUpdatingOptionalPref = false
+                                    if (res.isSuccess) {
+                                        Toast.makeText(
+                                            context,
+                                            if (newValue) "İsteğe bağlı tercih açıldı." else "İsteğe bağlı tercih kapatıldı.",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    } else {
+                                        Toast.makeText(
+                                            context,
+                                            sanitizeUserErrorMessage(res.exceptionOrNull(), "Tercih güncellenemedi."),
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    }
+                                }
+                            },
+                            modifier = Modifier.testTag("profile_optional_consent_switch")
+                        )
+                    }
+                }
             }
         }
 
@@ -659,6 +760,12 @@ fun ProfileScreen(
     }
     if (showTermsDialog) {
         TermsOfUseDialog(onDismiss = { showTermsDialog = false })
+    }
+    activeLegalDocToRead?.let { docType ->
+        LegalDocumentReaderDialog(
+            docType = docType,
+            onDismiss = { activeLegalDocToRead = null }
+        )
     }
 
     if (showLeaveTeamStep1 && repository != null && activeTeam != null) {

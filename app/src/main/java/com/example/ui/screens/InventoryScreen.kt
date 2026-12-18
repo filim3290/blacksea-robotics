@@ -77,6 +77,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -163,13 +164,13 @@ fun InventoryScreen(
                         Tab(
                             selected = selectedSubTab == 0,
                             onClick = { selectedSubTab = 0 },
-                            text = { Text("Envanter (${items.size})", fontSize = 12.sp) },
+                            text = { Text("Envanter (${items.size})", fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                             icon = { Icon(Icons.Default.Inventory2, contentDescription = null, modifier = Modifier.size(18.dp)) }
                         )
                         Tab(
                             selected = selectedSubTab == 1,
                             onClick = { selectedSubTab = 1 },
-                            text = { Text("Geçmiş (${logs.size})", fontSize = 12.sp) },
+                            text = { Text("Geçmiş (${logs.size})", fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                             icon = { Icon(Icons.Default.History, contentDescription = null, modifier = Modifier.size(18.dp)) }
                         )
                     }
@@ -308,10 +309,9 @@ fun InventoryScreen(
                                                     onClick = {
                                                         editingItem = item
                                                         showItemForm = true
-                                                    },
-                                                    modifier = Modifier.size(30.dp)
+                                                    }
                                                 ) {
-                                                    Icon(Icons.Default.Edit, contentDescription = "Düzenle", tint = ext.accentBlue, modifier = Modifier.size(17.dp))
+                                                    Icon(Icons.Default.Edit, contentDescription = "Düzenle", tint = ext.accentBlue, modifier = Modifier.size(18.dp))
                                                 }
                                                 IconButton(
                                                     onClick = {
@@ -320,10 +320,9 @@ fun InventoryScreen(
                                                             if (res.isSuccess) Toast.makeText(context, "Malzeme silindi.", Toast.LENGTH_SHORT).show()
                                                             else Toast.makeText(context, sanitizeUserErrorMessage(res.exceptionOrNull()), Toast.LENGTH_SHORT).show()
                                                         }
-                                                    },
-                                                    modifier = Modifier.size(30.dp)
+                                                    }
                                                 ) {
-                                                    Icon(Icons.Default.Delete, contentDescription = "Sil", tint = ext.dangerText, modifier = Modifier.size(17.dp))
+                                                    Icon(Icons.Default.Delete, contentDescription = "Sil", tint = ext.dangerText, modifier = Modifier.size(18.dp))
                                                 }
                                             }
                                         }
@@ -345,57 +344,70 @@ fun InventoryScreen(
                                         }
                                     }
 
-                                    Row(
+                                    Column(
                                         modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
+                                        verticalArrangement = Arrangement.spacedBy(10.dp)
                                     ) {
                                         Column {
                                             Text("Stok: ${item.quantity} ${item.unit}", fontSize = 14.sp, fontWeight = FontWeight.Black, color = if (isLow) ext.dangerText else MaterialTheme.colorScheme.onSurface)
                                             Text("Müsait: $available ${item.unit} • Min Eşik: ${item.minStockThreshold}", fontSize = 10.5.sp, color = ext.textMuted)
                                         }
 
-                                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        FlowRow(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
                                             Surface(
-                                                shape = RoundedCornerShape(8.dp),
+                                                shape = RoundedCornerShape(10.dp),
                                                 color = MaterialTheme.colorScheme.surfaceVariant,
-                                                modifier = Modifier.clickable(enabled = item.quantity > item.loanedQuantity) {
-                                                    scope.launch {
-                                                        val res = workspaceRepo.adjustInventoryStock(teamId, item.id, -1L, actorName, teamName = activeTeam.name)
-                                                        if (res.isFailure) Toast.makeText(context, sanitizeUserErrorMessage(res.exceptionOrNull()), Toast.LENGTH_SHORT).show()
+                                                modifier = Modifier
+                                                    .size(48.dp)
+                                                    .clickable(enabled = item.quantity > item.loanedQuantity) {
+                                                        scope.launch {
+                                                            val res = workspaceRepo.adjustInventoryStock(teamId, item.id, -1L, actorName, teamName = activeTeam.name)
+                                                            if (res.isFailure) Toast.makeText(context, sanitizeUserErrorMessage(res.exceptionOrNull()), Toast.LENGTH_SHORT).show()
+                                                        }
                                                     }
-                                                }
                                             ) {
-                                                Icon(Icons.Default.Remove, contentDescription = "Stok Azalt", modifier = Modifier.padding(8.dp).size(18.dp))
+                                                Box(contentAlignment = Alignment.Center) {
+                                                    Icon(Icons.Default.Remove, contentDescription = "Stok Azalt", modifier = Modifier.size(18.dp))
+                                                }
                                             }
                                             Surface(
-                                                shape = RoundedCornerShape(8.dp),
+                                                shape = RoundedCornerShape(10.dp),
                                                 color = ext.accentBlueContainer,
-                                                modifier = Modifier.clickable {
-                                                    scope.launch {
-                                                        val res = workspaceRepo.adjustInventoryStock(teamId, item.id, +1L, actorName, teamName = activeTeam.name)
-                                                        if (res.isFailure) Toast.makeText(context, sanitizeUserErrorMessage(res.exceptionOrNull()), Toast.LENGTH_SHORT).show()
+                                                modifier = Modifier
+                                                    .size(48.dp)
+                                                    .clickable {
+                                                        scope.launch {
+                                                            val res = workspaceRepo.adjustInventoryStock(teamId, item.id, +1L, actorName, teamName = activeTeam.name)
+                                                            if (res.isFailure) Toast.makeText(context, sanitizeUserErrorMessage(res.exceptionOrNull()), Toast.LENGTH_SHORT).show()
+                                                        }
                                                     }
-                                                }
                                             ) {
-                                                Icon(Icons.Default.Add, contentDescription = "Stok Artır", tint = ext.accentBlue, modifier = Modifier.padding(8.dp).size(18.dp))
+                                                Box(contentAlignment = Alignment.Center) {
+                                                    Icon(Icons.Default.Add, contentDescription = "Stok Artır", tint = ext.accentBlue, modifier = Modifier.size(18.dp))
+                                                }
                                             }
                                             OutlinedButton(
                                                 onClick = { lendReturnTarget = item to false },
                                                 enabled = available > 0L,
-                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                                modifier = Modifier.heightIn(min = 48.dp)
                                             ) {
                                                 Icon(Icons.Default.SwapHoriz, contentDescription = null, modifier = Modifier.size(15.dp))
                                                 Spacer(modifier = Modifier.width(4.dp))
-                                                Text("Ödünç", fontSize = 11.sp)
+                                                Text("Ödünç", fontSize = 12.sp)
                                             }
                                             if (item.loanedQuantity > 0L) {
                                                 Button(
                                                     onClick = { lendReturnTarget = item to true },
                                                     colors = ButtonDefaults.buttonColors(containerColor = ext.emeraldSolid, contentColor = Color.White),
-                                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                                    modifier = Modifier.heightIn(min = 48.dp)
                                                 ) {
-                                                    Text("İade Al", fontSize = 11.sp)
+                                                    Text("İade Al", fontSize = 12.sp)
                                                 }
                                             }
                                         }

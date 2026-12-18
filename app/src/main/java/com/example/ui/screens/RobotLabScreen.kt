@@ -62,9 +62,9 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -510,7 +510,10 @@ private fun RobotProjectDetailView(
                     }
                 }
 
-                TabRow(selectedTabIndex = activeTab) {
+                ScrollableTabRow(
+                    selectedTabIndex = activeTab,
+                    edgePadding = 8.dp
+                ) {
                     Tab(
                         selected = activeTab == 0,
                         onClick = { activeTab = 0 },

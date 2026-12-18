@@ -1,5 +1,8 @@
 package com.example.ui.screens
 
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -11,6 +14,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -18,6 +23,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -37,6 +44,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.NoteAdd
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -48,6 +56,7 @@ import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -72,6 +81,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.ai.AI_MAX_PROMPT_CHARS
 import com.example.ai.AiAssistantViewModel
 import com.example.ai.AiChatMessage
 import com.example.ai.AiUiState
@@ -92,9 +102,24 @@ import com.example.model.UserProfile
 import com.example.ui.components.AiReportDialog
 import com.example.ui.theme.blackseaColors
 import com.example.util.sanitizeUserErrorMessage
+import com.google.firebase.Firebase
+import com.google.firebase.auth.auth
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
+private fun isDeviceNetworkConnected(context: Context): Boolean {
+    return try {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            ?: return true
+        val activeNetwork = cm.activeNetwork ?: return false
+        val capabilities = cm.getNetworkCapabilities(activeNetwork) ?: return false
+        capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    } catch (_: Exception) {
+        true
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AiAssistantScreen(
     activeTeam: TeamInfo,
@@ -114,6 +139,19 @@ fun AiAssistantScreen(
     val ext = MaterialTheme.blackseaColors
     val teamId = activeTeam.id.ifBlank { PLATFORM_MAIN_TEAM_ID }
     val actorName = currentUserProfile?.getFullName()?.ifBlank { "Takım Üyesi" } ?: "Takım Üyesi"
+
+    LaunchedEffect(context) {
+        aiViewModel.updateEnvironmentChecks(
+            isOnline = { isDeviceNetworkConnected(context) },
+            isSignedIn = {
+                try {
+                    Firebase.auth.currentUser != null
+                } catch (_: Exception) {
+                    false
+                }
+            }
+        )
+    }
 
     LaunchedEffect(teamId) {
         aiViewModel.bindTeam(teamId)
@@ -196,6 +234,7 @@ fun AiAssistantScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
+            .imePadding()
             .testTag("ai_assistant_screen")
     ) {
         // Explicit AI Isolation & Disclaimer Banner
@@ -210,16 +249,50 @@ fun AiAssistantScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = ext.accentBlue, modifier = Modifier.size(20.dp))
                         Column {
                             Text("Gemini Robotik Asistanı", fontSize = 14.sp, fontWeight = FontWeight.Bold)
                             Text("Bağlam: Yalnızca ${activeTeam.name} • Taslaklar onayınız olmadan kaydedilmez", fontSize = 10.5.sp, color = ext.textMuted)
                         }
                     }
+                    OutlinedButton(
+                        onClick = {
+                            inputText = ""
+                            aiViewModel.startNewChat()
+                        },
+                        enabled = messages.isNotEmpty() || attachedImage != null || isBusy,
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("ai_new_chat_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Refresh,
+                            contentDescription = "Yeni Sohbet",
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Yeni Sohbet", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                    }
                 }
 
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "Kişisel veri paylaşmayın: TCKN, telefon numarası, ev adresi veya okul no yazmayın.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = ext.textSecondary,
+                    modifier = Modifier.testTag("ai_pii_notice")
+                )
+
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
                     FilterChip(
                         selected = !draftMode,
                         onClick = { draftMode = false },
@@ -352,25 +425,47 @@ fun AiAssistantScreen(
                             shape = RoundedCornerShape(12.dp),
                             color = ext.dangerContainer,
                             border = BorderStroke(1.dp, ext.dangerText.copy(alpha = 0.3f)),
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("ai_error_card")
                         ) {
-                            Row(
+                            Column(
                                 modifier = Modifier.padding(12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Icon(Icons.Default.ErrorOutline, contentDescription = null, tint = ext.dangerText)
-                                Text(st.message, fontSize = 12.sp, color = ext.dangerText, modifier = Modifier.weight(1f))
-                                if (aiViewModel.canRetry()) {
-                                    TextButton(
-                                        onClick = { aiViewModel.retryLastPrompt() },
-                                        modifier = Modifier.testTag("ai_retry_btn")
-                                    ) {
-                                        Text("Tekrar Dene", fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                                    }
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(Icons.Default.ErrorOutline, contentDescription = null, tint = ext.dangerText)
+                                    Text(
+                                        text = st.message,
+                                        fontSize = 12.5.sp,
+                                        color = ext.dangerText,
+                                        modifier = Modifier.weight(1f)
+                                    )
                                 }
-                                TextButton(onClick = { aiViewModel.clearError() }) {
-                                    Text("Kapat", fontSize = 11.sp)
+                                FlowRow(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.End,
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    if (aiViewModel.canRetry()) {
+                                        TextButton(
+                                            onClick = { aiViewModel.retryLastFailedRequest() },
+                                            modifier = Modifier
+                                                .heightIn(min = 48.dp)
+                                                .testTag("ai_retry_btn")
+                                        ) {
+                                            Text("Tekrar Dene", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                        }
+                                    }
+                                    TextButton(
+                                        onClick = { aiViewModel.clearError() },
+                                        modifier = Modifier.heightIn(min = 48.dp)
+                                    ) {
+                                        Text("Kapat", fontSize = 12.sp)
+                                    }
                                 }
                             }
                         }
@@ -382,7 +477,9 @@ fun AiAssistantScreen(
 
         // Composer
         Surface(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding(),
             color = MaterialTheme.colorScheme.surface,
             shadowElevation = 6.dp
         ) {
@@ -467,25 +564,39 @@ fun AiAssistantScreen(
                             tint = if (selectedImg != null) ext.accentBlue else ext.textSecondary
                         )
                     }
-                    OutlinedTextField(
-                        value = inputText,
-                        onValueChange = { inputText = it },
-                        placeholder = {
-                            Text(
-                                text = when {
-                                    selectedImg != null -> "Görsel hakkında sorunu yaz (veya doğrudan gönder)..."
-                                    draftMode -> "Oluşturulacak görev, etkinlik veya projeyi yazın..."
-                                    else -> "${activeTeam.name} asistanına sor..."
-                                },
-                                fontSize = 13.sp
-                            )
-                        },
-                        maxLines = 3,
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("ai_prompt_input")
-                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        OutlinedTextField(
+                            value = inputText,
+                            onValueChange = { next ->
+                                if (next.length <= AI_MAX_PROMPT_CHARS) {
+                                    inputText = next
+                                }
+                            },
+                            placeholder = {
+                                Text(
+                                    text = when {
+                                        selectedImg != null -> "Görsel hakkında sorunu yaz (veya doğrudan gönder)..."
+                                        draftMode -> "Oluşturulacak görev, etkinlik veya projeyi yazın..."
+                                        else -> "${activeTeam.name} asistanına sor..."
+                                    },
+                                    fontSize = 13.sp
+                                )
+                            },
+                            maxLines = 4,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("ai_prompt_input")
+                        )
+                        Text(
+                            text = "${inputText.length} / $AI_MAX_PROMPT_CHARS",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (inputText.length >= AI_MAX_PROMPT_CHARS) ext.dangerText else ext.textMuted,
+                            modifier = Modifier
+                                .align(Alignment.End)
+                                .padding(top = 2.dp, end = 4.dp)
+                        )
+                    }
                     Surface(
                         shape = CircleShape,
                         color = if (canSend) ext.accentBlueSolid else MaterialTheme.colorScheme.surfaceVariant,
@@ -641,7 +752,9 @@ private fun AiMessageBubble(
                                 Button(
                                     onClick = { onConfirmDraft(draft) },
                                     colors = ButtonDefaults.buttonColors(containerColor = ext.emeraldSolid, contentColor = Color.White),
-                                    modifier = Modifier.fillMaxWidth()
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
                                 ) {
                                     Text("Onayla ve Takıma Ekle", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                                 }
