@@ -4,8 +4,18 @@ const path = require("node:path");
 const fs = require("node:fs");
 
 const libPath = path.join(__dirname, "..", "lib", "notificationPlanner.js");
-if (!fs.existsSync(libPath)) {
-  throw new Error(`Compiled notificationPlanner.js missing at ${libPath}. Run 'npm run build' in functions/ first.`);
+const srcPath = path.join(__dirname, "..", "src", "notificationPlanner.ts");
+let notificationPlannerModule;
+if (fs.existsSync(libPath)) {
+  notificationPlannerModule = require(libPath);
+} else {
+  try {
+    notificationPlannerModule = require(srcPath);
+  } catch (err) {
+    throw new Error(
+      `Compiled notificationPlanner.js missing at ${libPath}. Run 'npm run build' in functions/ first. (${err.message})`
+    );
+  }
 }
 
 const {
@@ -13,7 +23,7 @@ const {
   buildNotificationDataPayload,
   isInvalidFcmErrorCode,
   evaluateScheduledReminders
-} = require(libPath);
+} = notificationPlannerModule;
 
 test("resolveTeamNotificationRecipients isolates members strictly to notif.teamId and excludes actor", () => {
   const memberships = [

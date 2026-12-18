@@ -1,5 +1,22 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+
+const libPath = path.join(__dirname, "..", "lib", "accountDeletion.js");
+const srcPath = path.join(__dirname, "..", "src", "accountDeletion.ts");
+let accountDeletionModule;
+if (fs.existsSync(libPath)) {
+  accountDeletionModule = require(libPath);
+} else {
+  try {
+    accountDeletionModule = require(srcPath);
+  } catch (err) {
+    throw new Error(
+      `Compiled accountDeletion.js missing at ${libPath}. Run 'npm run build' in functions/ first. (${err.message})`
+    );
+  }
+}
 
 const {
   extractBearerToken,
@@ -7,7 +24,7 @@ const {
   selectOwnedStorageObjectNames,
   collectOwnedStorageObjectNamesPaginated,
   buildConfidentialUgcReportAlertPayload
-} = require("../lib/accountDeletion");
+} = accountDeletionModule;
 
 test("extractBearerToken parses valid Authorization header safely", () => {
   assert.equal(extractBearerToken("Bearer abc.def.ghi"), "abc.def.ghi");
