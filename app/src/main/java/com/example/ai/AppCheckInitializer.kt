@@ -34,6 +34,7 @@ fun configureAppCheck(context: Context, intent: Intent?) {
                 editor.commit()
             }
             appCheck.installAppCheckProviderFactory(DebugAppCheckProviderFactory.getInstance())
+            Log.i(APP_CHECK_TAG, "Installed DebugAppCheckProviderFactory (tokenProvided=${!debugToken.isNullOrBlank()})")
         } else {
             val resId = context.resources.getIdentifier("recaptcha_site_key", "string", context.packageName)
             if (resId != 0) {
@@ -42,6 +43,7 @@ fun configureAppCheck(context: Context, intent: Intent?) {
                     appCheck.installAppCheckProviderFactory(
                         RecaptchaAppCheckProviderFactory.getInstance(siteKey)
                     )
+                    Log.i(APP_CHECK_TAG, "Installed RecaptchaAppCheckProviderFactory for release build")
                 } else {
                     Log.e(APP_CHECK_TAG, "recaptcha_site_key resource string is blank.")
                 }

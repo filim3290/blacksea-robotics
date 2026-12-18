@@ -304,10 +304,8 @@ fun AppUpdatesCard(
                                         Spacer(modifier = Modifier.height(6.dp))
                                         TextButton(
                                             onClick = {
-                                                val opened = mgr.openDirectApkDownload(item)
-                                                if (!opened) {
-                                                    Toast.makeText(context, "İndirme bağlantısı açılamadı.", Toast.LENGTH_SHORT).show()
-                                                }
+                                                showHistoryDialog = false
+                                                onShowUpdateDialog(item)
                                             },
                                             modifier = Modifier
                                                 .heightIn(min = 48.dp)

@@ -55,7 +55,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.automirrored.filled.Assignment
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.material.icons.filled.FolderCopy
 import androidx.compose.material.icons.filled.Gavel
+import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.Lightbulb
 import androidx.compose.material.icons.filled.Notifications
@@ -141,19 +143,17 @@ import com.example.ui.components.BlackseaLogo
 import com.example.ui.components.FirstUseLegalConsentGateScreen
 import com.example.ui.components.TeamLogoBadge
 import com.example.ui.components.TeamModerationWarningScreen
-import com.example.ui.components.TeamSwitcherModal
 import com.example.ui.components.parseTeamColor
 import com.example.ui.screens.AdminScreen
-import com.example.ui.screens.FilesScreen
 import com.example.ui.screens.HomeScreen
-import com.example.ui.screens.IdeasScreen
+import com.example.ui.screens.MaterialsScreen
 import com.example.ui.screens.ProfileScreen
 import com.example.ui.screens.RoomsScreen
+import com.example.ui.screens.TeamsScreen
 import com.example.ui.screens.WorkspaceHubScreen
 import com.example.ui.screens.appSignOut
 import com.example.ui.theme.blackseaColors
 import com.example.util.sanitizeUserErrorMessage
-import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.runtime.key
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.text.style.TextOverflow
@@ -163,8 +163,8 @@ import com.google.firebase.auth.auth
 enum class NavItem(val route: String, val title: String) {
     HOME("home", "Ana Sayfa"),
     ROOMS("rooms", "Odalar"),
-    IDEAS("ideas", "Fikirler"),
-    FILES("files", "Dosyalar"),
+    TEAMS("teams", "Takımlar"),
+    MATERIALS("materials", "Materyaller"),
     WORKSPACE("workspace", "Atölye"),
     ADMIN("admin", "Yönetici"),
     PROFILE("profile", "Profil")
@@ -328,9 +328,9 @@ fun MainScreen(
 
     val workspaceRepo = remember(repository) { WorkspaceRepository(repository) }
     var activeTeamId by rememberSaveable(currentUserId) { mutableStateOf<String?>(null) }
-    var showTeamSwitcherModal by rememberSaveable { mutableStateOf(false) }
     var currentTab by remember { mutableStateOf(NavItem.HOME) }
     var selectedRoomIdForNavigation by remember { mutableStateOf("general") }
+    var materialsInitialSection by rememberSaveable { mutableStateOf("files") }
     var adminInitialSection by remember { mutableStateOf("members") }
     var workspaceInitialSection by remember { mutableStateOf("tasks") }
 
@@ -354,7 +354,7 @@ fun MainScreen(
                 ?: if (PLATFORM_MAIN_TEAM_ID in activeTeamIds) PLATFORM_MAIN_TEAM_ID
                 else activeTeamIds.sorted().firstOrNull()
             activeTeamId = preferred
-            if (preferred == null && currentTab in setOf(NavItem.ROOMS, NavItem.IDEAS, NavItem.FILES, NavItem.WORKSPACE)) {
+            if (preferred == null && currentTab in setOf(NavItem.ROOMS, NavItem.MATERIALS, NavItem.WORKSPACE)) {
                 currentTab = NavItem.HOME
             }
         }
@@ -382,7 +382,7 @@ fun MainScreen(
                     adminInitialSection = if (lower == "team_appeal") "teams" else "applications"
                     currentTab = NavItem.ADMIN
                 } else {
-                    showTeamSwitcherModal = true
+                    currentTab = NavItem.TEAMS
                 }
                 return
             }
@@ -390,20 +390,19 @@ fun MainScreen(
                 if (activeTeamId !in activeTeamIds) {
                     activeTeamId = activeTeamIds.firstOrNull()
                 }
-                currentTab = NavItem.HOME
-                showTeamSwitcherModal = true
+                currentTab = NavItem.TEAMS
                 return
             }
             "team_application_approved", "team_suspended", "team_under_review", "team_resumed" -> {
                 if (targetTeamId.isNotBlank() && targetTeamId in activeTeamIds) {
                     selectActiveTeam(targetTeamId)
                 } else {
-                    showTeamSwitcherModal = true
+                    currentTab = NavItem.TEAMS
                 }
                 return
             }
             "team_reopened_watch" -> {
-                showTeamSwitcherModal = true
+                currentTab = NavItem.TEAMS
                 return
             }
             "support_reply" -> {
@@ -434,7 +433,7 @@ fun MainScreen(
 
         val effectiveTeam = targetTeamId.ifBlank { activeTeamId ?: PLATFORM_MAIN_TEAM_ID }
         if (effectiveTeam !in activeTeamIds) {
-            showTeamSwitcherModal = true
+            currentTab = NavItem.TEAMS
             return
         }
 
@@ -447,8 +446,14 @@ fun MainScreen(
                 selectedRoomIdForNavigation = roomId.ifBlank { "general" }
                 currentTab = NavItem.ROOMS
             }
-            "file" -> currentTab = NavItem.FILES
-            "idea", "comment" -> currentTab = NavItem.IDEAS
+            "file" -> {
+                materialsInitialSection = "files"
+                currentTab = NavItem.MATERIALS
+            }
+            "idea", "comment" -> {
+                materialsInitialSection = "ideas"
+                currentTab = NavItem.MATERIALS
+            }
             "task", "task_assigned", "task_updated", "task_overdue" -> {
                 workspaceInitialSection = "tasks"
                 currentTab = NavItem.WORKSPACE
@@ -559,7 +564,7 @@ fun MainScreen(
     val showAdminTab = isTeamAdmin || isPlatformAdmin
 
     LaunchedEffect(resolvedTeam == null, showAdminTab) {
-        if (resolvedTeam == null && currentTab in setOf(NavItem.ROOMS, NavItem.IDEAS, NavItem.FILES, NavItem.WORKSPACE)) {
+        if (resolvedTeam == null && currentTab in setOf(NavItem.ROOMS, NavItem.MATERIALS, NavItem.WORKSPACE)) {
             currentTab = NavItem.HOME
         }
         if (!showAdminTab && currentTab == NavItem.ADMIN) {
@@ -592,16 +597,14 @@ fun MainScreen(
     val teamAccent = parseTeamColor(resolvedTeam?.accentColorHex.orEmpty(), ext.accentBlue)
     val defaultAdminSection = if (resolvedTeam != null) "members" else "applications"
 
-    BackHandler(enabled = showTeamSwitcherModal || currentTab != NavItem.HOME) {
-        when {
-            showTeamSwitcherModal -> showTeamSwitcherModal = false
-            currentTab != NavItem.HOME -> currentTab = NavItem.HOME
-        }
+    BackHandler(enabled = currentTab != NavItem.HOME) {
+        currentTab = NavItem.HOME
     }
 
     val isWorkspaceBlockedView = resolvedTeam != null &&
         resolvedTeam.isWorkspaceBlocked() &&
         currentTab != NavItem.PROFILE &&
+        currentTab != NavItem.TEAMS &&
         !(isPlatformAdmin && currentTab == NavItem.ADMIN)
 
     key(currentUserId, activeTeamId ?: "teamless") {
@@ -618,7 +621,7 @@ fun MainScreen(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 modifier = Modifier
                                     .heightIn(min = 48.dp)
-                                    .clickable { showTeamSwitcherModal = true }
+                                    .clickable { currentTab = NavItem.TEAMS }
                                     .padding(vertical = 12.dp, horizontal = 6.dp)
                                     .testTag("nav_rail_switch_team_button")
                             ) {
@@ -681,21 +684,21 @@ fun MainScreen(
                             )
 
                             NavigationRailItem(
-                                selected = currentTab == NavItem.IDEAS,
-                                onClick = { currentTab = NavItem.IDEAS },
-                                icon = { Icon(Icons.Default.Lightbulb, contentDescription = "Fikirler") },
-                                label = { Text("Fikirler", fontSize = 11.sp) },
+                                selected = currentTab == NavItem.TEAMS,
+                                onClick = { currentTab = NavItem.TEAMS },
+                                icon = { Icon(Icons.Default.Groups, contentDescription = "Takımlar") },
+                                label = { Text("Takımlar", fontSize = 11.sp) },
                                 colors = railColors,
-                                modifier = Modifier.testTag("nav_rail_ideas")
+                                modifier = Modifier.testTag("nav_rail_teams")
                             )
 
                             NavigationRailItem(
-                                selected = currentTab == NavItem.FILES,
-                                onClick = { currentTab = NavItem.FILES },
-                                icon = { Icon(Icons.Default.Folder, contentDescription = "Dosyalar") },
-                                label = { Text("Dosyalar", fontSize = 11.sp) },
+                                selected = currentTab == NavItem.MATERIALS,
+                                onClick = { currentTab = NavItem.MATERIALS },
+                                icon = { Icon(Icons.Default.FolderCopy, contentDescription = "Materyaller") },
+                                label = { Text("Materyaller", fontSize = 10.sp, maxLines = 1) },
                                 colors = railColors,
-                                modifier = Modifier.testTag("nav_rail_files")
+                                modifier = Modifier.testTag("nav_rail_materials")
                             )
 
                             NavigationRailItem(
@@ -705,6 +708,15 @@ fun MainScreen(
                                 label = { Text("Atölye", fontSize = 11.sp) },
                                 colors = railColors,
                                 modifier = Modifier.testTag("nav_rail_workspace")
+                            )
+                        } else {
+                            NavigationRailItem(
+                                selected = currentTab == NavItem.TEAMS,
+                                onClick = { currentTab = NavItem.TEAMS },
+                                icon = { Icon(Icons.Default.Groups, contentDescription = "Takımlar") },
+                                label = { Text("Takımlar", fontSize = 11.sp) },
+                                colors = railColors,
+                                modifier = Modifier.testTag("nav_rail_teams")
                             )
                         }
 
@@ -755,7 +767,7 @@ fun MainScreen(
                                 repository = repository,
                                 currentUserProfile = effectiveProfile ?: currentUserProfile,
                                 canAppeal = activeMembership?.isManagerInTeam() == true,
-                                onBackToHub = { showTeamSwitcherModal = true }
+                                onBackToHub = { currentTab = NavItem.TEAMS }
                             )
                         } else {
                             ScreenContent(
@@ -775,6 +787,7 @@ fun MainScreen(
                                 isPlatformAdmin = isPlatformAdmin,
                                 updateManager = updateManager,
                                 latestRelease = availableUpdate,
+                                materialsInitialSection = materialsInitialSection,
                                 adminInitialSection = adminInitialSection,
                                 workspaceInitialSection = workspaceInitialSection,
                                 onShowUpdateDialog = onShowUpdateDialog,
@@ -784,8 +797,14 @@ fun MainScreen(
                                     selectedRoomIdForNavigation = roomId
                                     currentTab = NavItem.ROOMS
                                 },
-                                onNavigateToIdeas = { currentTab = NavItem.IDEAS },
-                                onNavigateToFiles = { currentTab = NavItem.FILES },
+                                onNavigateToIdeas = {
+                                    materialsInitialSection = "ideas"
+                                    currentTab = NavItem.MATERIALS
+                                },
+                                onNavigateToFiles = {
+                                    materialsInitialSection = "files"
+                                    currentTab = NavItem.MATERIALS
+                                },
                                 onNavigateToWorkspace = { section ->
                                     workspaceInitialSection = section
                                     currentTab = NavItem.WORKSPACE
@@ -794,7 +813,7 @@ fun MainScreen(
                                     adminInitialSection = defaultAdminSection
                                     currentTab = NavItem.ADMIN
                                 },
-                                onSwitchTeam = { showTeamSwitcherModal = true },
+                                onSwitchTeam = { currentTab = NavItem.TEAMS },
                                 onTeamDeleted = {
                                     activeTeamId = activeTeamIds.firstOrNull { it != activeTeamId }
                                     currentTab = NavItem.HOME
@@ -810,24 +829,12 @@ fun MainScreen(
                 Scaffold(
                     topBar = {
                         TopAppBar(
-                            navigationIcon = {
-                                IconButton(
-                                    onClick = { showTeamSwitcherModal = true },
-                                    modifier = Modifier.testTag("top_bar_switch_team_button")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.SwapHoriz,
-                                        contentDescription = "Takım Değiştir",
-                                        tint = teamAccent
-                                    )
-                                }
-                            },
                             title = {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     modifier = Modifier
                                         .heightIn(min = 48.dp)
-                                        .clickable { showTeamSwitcherModal = true }
+                                        .clickable { currentTab = NavItem.TEAMS }
                                         .testTag("app_top_bar_title")
                                 ) {
                                     if (resolvedTeam != null) {
@@ -992,41 +999,51 @@ fun MainScreen(
                                     selected = currentTab == NavItem.ROOMS,
                                     onClick = { currentTab = NavItem.ROOMS },
                                     icon = { Icon(Icons.Default.ChatBubble, contentDescription = "Odalar") },
-                                    label = { Text("Odalar", fontSize = 11.sp) },
+                                    label = { Text("Odalar", fontSize = 10.sp, maxLines = 1) },
                                     colors = navBarColors,
                                     modifier = Modifier.testTag("nav_rooms")
                                 )
 
                                 NavigationBarItem(
-                                    selected = currentTab == NavItem.IDEAS,
-                                    onClick = { currentTab = NavItem.IDEAS },
-                                    icon = { Icon(Icons.Default.Lightbulb, contentDescription = "Fikirler") },
-                                    label = { Text("Fikirler", fontSize = 11.sp) },
+                                    selected = currentTab == NavItem.TEAMS,
+                                    onClick = { currentTab = NavItem.TEAMS },
+                                    icon = { Icon(Icons.Default.Groups, contentDescription = "Takımlar") },
+                                    label = { Text("Takımlar", fontSize = 10.sp, maxLines = 1) },
                                     colors = navBarColors,
-                                    modifier = Modifier.testTag("nav_ideas")
+                                    modifier = Modifier.testTag("nav_teams")
                                 )
 
                                 NavigationBarItem(
-                                    selected = currentTab == NavItem.FILES,
-                                    onClick = { currentTab = NavItem.FILES },
-                                    icon = { Icon(Icons.Default.Folder, contentDescription = "Dosyalar") },
-                                    label = { Text("Dosyalar", fontSize = 11.sp) },
+                                    selected = currentTab == NavItem.MATERIALS,
+                                    onClick = { currentTab = NavItem.MATERIALS },
+                                    icon = { Icon(Icons.Default.FolderCopy, contentDescription = "Materyaller") },
+                                    label = { Text("Materyaller", fontSize = 9.5.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
                                     colors = navBarColors,
-                                    modifier = Modifier.testTag("nav_files")
+                                    modifier = Modifier.testTag("nav_materials")
                                 )
-                            } else if (showAdminTab) {
-                                val leaderLabel = if (isPlatformAdmin) "Yönetici" else "Yetkili"
+                            } else {
                                 NavigationBarItem(
-                                    selected = currentTab == NavItem.ADMIN,
-                                    onClick = {
-                                        adminInitialSection = defaultAdminSection
-                                        currentTab = NavItem.ADMIN
-                                    },
-                                    icon = { Icon(Icons.Default.Security, contentDescription = leaderLabel) },
-                                    label = { Text(leaderLabel, fontSize = 11.sp) },
+                                    selected = currentTab == NavItem.TEAMS,
+                                    onClick = { currentTab = NavItem.TEAMS },
+                                    icon = { Icon(Icons.Default.Groups, contentDescription = "Takımlar") },
+                                    label = { Text("Takımlar", fontSize = 10.sp, maxLines = 1) },
                                     colors = navBarColors,
-                                    modifier = Modifier.testTag("nav_admin")
+                                    modifier = Modifier.testTag("nav_teams")
                                 )
+                                if (showAdminTab) {
+                                    val leaderLabel = if (isPlatformAdmin) "Yönetici" else "Yetkili"
+                                    NavigationBarItem(
+                                        selected = currentTab == NavItem.ADMIN,
+                                        onClick = {
+                                            adminInitialSection = defaultAdminSection
+                                            currentTab = NavItem.ADMIN
+                                        },
+                                        icon = { Icon(Icons.Default.Security, contentDescription = leaderLabel) },
+                                        label = { Text(leaderLabel, fontSize = 10.sp, maxLines = 1) },
+                                        colors = navBarColors,
+                                        modifier = Modifier.testTag("nav_admin")
+                                    )
+                                }
                             }
 
                             NavigationBarItem(
@@ -1052,7 +1069,7 @@ fun MainScreen(
                                 repository = repository,
                                 currentUserProfile = effectiveProfile ?: currentUserProfile,
                                 canAppeal = activeMembership?.isManagerInTeam() == true,
-                                onBackToHub = { showTeamSwitcherModal = true }
+                                onBackToHub = { currentTab = NavItem.TEAMS }
                             )
                         } else {
                             ScreenContent(
@@ -1072,6 +1089,7 @@ fun MainScreen(
                                 isPlatformAdmin = isPlatformAdmin,
                                 updateManager = updateManager,
                                 latestRelease = availableUpdate,
+                                materialsInitialSection = materialsInitialSection,
                                 adminInitialSection = adminInitialSection,
                                 workspaceInitialSection = workspaceInitialSection,
                                 onShowUpdateDialog = onShowUpdateDialog,
@@ -1081,8 +1099,14 @@ fun MainScreen(
                                     selectedRoomIdForNavigation = roomId
                                     currentTab = NavItem.ROOMS
                                 },
-                                onNavigateToIdeas = { currentTab = NavItem.IDEAS },
-                                onNavigateToFiles = { currentTab = NavItem.FILES },
+                                onNavigateToIdeas = {
+                                    materialsInitialSection = "ideas"
+                                    currentTab = NavItem.MATERIALS
+                                },
+                                onNavigateToFiles = {
+                                    materialsInitialSection = "files"
+                                    currentTab = NavItem.MATERIALS
+                                },
                                 onNavigateToWorkspace = { section ->
                                     workspaceInitialSection = section
                                     currentTab = NavItem.WORKSPACE
@@ -1091,7 +1115,7 @@ fun MainScreen(
                                     adminInitialSection = defaultAdminSection
                                     currentTab = NavItem.ADMIN
                                 },
-                                onSwitchTeam = { showTeamSwitcherModal = true },
+                                onSwitchTeam = { currentTab = NavItem.TEAMS },
                                 onTeamDeleted = {
                                     activeTeamId = activeTeamIds.firstOrNull { it != activeTeamId }
                                     currentTab = NavItem.HOME
@@ -1102,22 +1126,6 @@ fun MainScreen(
                         }
                     }
                 }
-            }
-
-            if (showTeamSwitcherModal) {
-                TeamSwitcherModal(
-                    currentUserId = currentUserId,
-                    currentUserProfile = currentUserProfile,
-                    activeTeamId = activeTeamId,
-                    approvedTeams = approvedTeams,
-                    myKnownTeams = myKnownTeams,
-                    myMemberships = myMemberships,
-                    myTeamApplications = myTeamApplications,
-                    watchedTeamIds = watchedTeamIds,
-                    repository = repository,
-                    onSelectTeam = { selectActiveTeam(it) },
-                    onDismiss = { showTeamSwitcherModal = false }
-                )
             }
 
             if (showNotificationsDialog) {
@@ -1187,6 +1195,7 @@ private fun ScreenContent(
     isPlatformAdmin: Boolean,
     updateManager: com.example.update.AppUpdateManager? = null,
     latestRelease: com.example.update.AppReleaseInfo? = null,
+    materialsInitialSection: String = "files",
     adminInitialSection: String = "members",
     workspaceInitialSection: String = "tasks",
     onShowUpdateDialog: (com.example.update.AppReleaseInfo) -> Unit = {},
@@ -1239,18 +1248,24 @@ private fun ScreenContent(
                     initialRoomId = selectedRoomIdForNavigation
                 )
             }
-            NavItem.IDEAS -> activeTeam?.let { team ->
-                IdeasScreen(
+            NavItem.TEAMS -> TeamsScreen(
+                currentUserId = currentUserId,
+                currentUserProfile = currentUserProfile,
+                activeTeamId = activeTeam?.id,
+                approvedTeams = approvedTeams,
+                myKnownTeams = myKnownTeams,
+                myMemberships = myMemberships,
+                myTeamApplications = myTeamApplications,
+                watchedTeamIds = watchedTeamIds,
+                repository = repository,
+                onSelectTeam = onSelectTeam
+            )
+            NavItem.MATERIALS -> activeTeam?.let { team ->
+                MaterialsScreen(
                     repository = repository,
                     currentUserProfile = currentUserProfile,
-                    activeTeam = team
-                )
-            }
-            NavItem.FILES -> activeTeam?.let { team ->
-                FilesScreen(
-                    repository = repository,
-                    currentUserProfile = currentUserProfile,
-                    activeTeam = team
+                    activeTeam = team,
+                    initialSectionKey = materialsInitialSection
                 )
             }
             NavItem.WORKSPACE -> activeTeam?.let { team ->

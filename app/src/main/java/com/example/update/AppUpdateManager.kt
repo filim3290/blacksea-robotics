@@ -1085,7 +1085,7 @@ class AppUpdateManager(private val context: Context) {
         val installedPreCheck = getInstalledSigningCertSha256()
         if (!isReleaseSignatureCompatible(releaseInfo, installedPreCheck)) {
             logDebugWarn(TAG, "Signature mismatch pre-check failed for ${releaseInfo.tagName}")
-            val msg = "Bu güncelleme mevcut sürümün üzerine doğrudan yüklenemiyor. Lütfen yeni sürümü tarayıcıdan indirip yeniden kurun."
+            val msg = "Bu güncellemenin imzası mevcut kurulumdan farklı olduğu için doğrudan üzerine yüklenemiyor. Verilerinizi kaybetmemek için önce eski sürümü kaldırıp yeni sürümü kurun."
             onProgress(
                 UpdateDownloadState.Error(
                     message = msg,
@@ -1227,7 +1227,7 @@ class AppUpdateManager(private val context: Context) {
             if (installedCerts.isNotEmpty() && downloadedCerts.isNotEmpty() && installedCerts.intersect(downloadedCerts).isEmpty()) {
                 tempFile.delete()
                 logDebugError(TAG, "Signature mismatch! Installed=$installedCerts, Downloaded=$downloadedCerts")
-                val msg = "Bu güncelleme mevcut sürümün üzerine doğrudan yüklenemiyor. Lütfen yeni sürümü tarayıcıdan indirip yeniden kurun."
+                val msg = "Bu güncellemenin imzası mevcut kurulumdan farklı olduğu için doğrudan üzerine yüklenemiyor. Önce eski sürümü kaldırıp yeni sürümü kurmanız gerekir."
                 onProgress(
                     UpdateDownloadState.Error(
                         message = msg,

@@ -82,7 +82,7 @@ sealed interface AiFailureReason {
     ) : AiFailureReason
 
     data class AppCheckForbidden(
-        override val userMessage: String = "Uygulama güvenlik doğrulaması (App Check) başarısız oldu. Uygulamayı güncelleyip tekrar deneyin."
+        override val userMessage: String = "App Check güvenlik doğrulaması tamamlanamadı. Release/APK kurulumunda reCAPTCHA veya sertifika doğrulaması reddedilmiş olabilir; Firebase Console → App Check ayarlarını kontrol edin."
     ) : AiFailureReason
 
     data class Unauthenticated(
@@ -156,13 +156,18 @@ fun classifyAiFailure(throwable: Throwable?): AiFailureReason {
         return AiFailureReason.MalformedStructuredJson()
     }
 
-    // 4. App Check / 403 attestation
+    // 4. App Check / reCAPTCHA / 403 forbidden
     if ("app check" in combinedMsg ||
         "appcheck" in combinedMsg ||
         "attestation" in combinedMsg ||
-        Regex("\\b403\\b").containsMatchIn(combinedMsg)
+        "recaptcha" in combinedMsg
     ) {
         return AiFailureReason.AppCheckForbidden()
+    }
+    if (Regex("\\b403\\b").containsMatchIn(combinedMsg)) {
+        return AiFailureReason.AppCheckForbidden(
+            "Yapay zekâ servisine erişim reddedildi (HTTP 403). App Check yapılandırması, uygulama imzası veya servis yetkilerini kontrol edin."
+        )
     }
 
     // 5. Auth / 401
@@ -494,7 +499,11 @@ class RoboticsAiRepository {
 
         fun isTransientErrorMessage(message: String?): Boolean {
             val clean = message.orEmpty().lowercase(Locale.ROOT)
-            if ("app check" in clean || NON_TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(clean)) {
+            if ("app check" in clean ||
+                "appcheck" in clean ||
+                "recaptcha" in clean ||
+                NON_TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(clean)
+            ) {
                 return false
             }
             return TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(clean) ||
