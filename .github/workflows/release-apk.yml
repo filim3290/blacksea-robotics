@@ -20,7 +20,10 @@ on:
 
 permissions:
   contents: write
-  packages: write
+
+concurrency:
+  group: release-apk-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   build:
@@ -29,51 +32,83 @@ jobs:
 
     steps:
       - name: Checkout Code
-        uses: actions/checkout@v5
+        uses: actions/checkout@v6
 
       - name: Set up Java JDK 21
         uses: actions/setup-java@v5
         with:
           distribution: 'temurin'
           java-version: '21'
+          cache: 'gradle'
 
       - name: Setup Android SDK
         uses: android-actions/setup-android@v4
 
       - name: Install Required Android SDK Components & Accept Licenses
         run: |
-          yes | sdkmanager --licenses >/dev/null 2>&1 || true
-          sdkmanager "platform-tools" "platforms;android-36" "build-tools;36.0.0" || true
+          SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          if [ -z "$SDK_ROOT" ] || [ ! -d "$SDK_ROOT" ]; then
+            echo "::error::Android SDK dizini (ANDROID_HOME / ANDROID_SDK_ROOT) bulunamadı!"
+            exit 1
+          fi
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+
+          set +o pipefail
+          yes | sdkmanager --sdk_root="$SDK_ROOT" --licenses >/dev/null 2>&1 || true
+          set -o pipefail
+
+          sdkmanager --sdk_root="$SDK_ROOT" \
+            "platform-tools" \
+            "platforms;android-36" \
+            "platforms;android-36.1" \
+            "build-tools;36.0.0"
+
+          if [ ! -f "$SDK_ROOT/licenses/android-sdk-license" ]; then
+            echo "::error::Android SDK lisansları onaylanamadı ($SDK_ROOT/licenses/android-sdk-license eksik)!"
+            exit 1
+          fi
+          echo "Android SDK hazırlandı: $SDK_ROOT"
 
       - name: Verify & Configure Firebase (google-services.json)
         env:
           GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
           GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
         run: |
-          mkdir -p app
-          if [ -n "$GOOGLE_SERVICES_JSON_BASE64" ]; then
-            echo "GOOGLE_SERVICES_JSON_BASE64 secret kullanılıyor..."
-            if ! printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | tr -d '[:space:]' | base64 --decode > app/google-services.json; then
-              echo "::error::GOOGLE_SERVICES_JSON_BASE64 geçerli bir Base64 metni değil! Lütfen google-services.json dosyasını doğru Base64 formatında ekleyin veya doğrudan GOOGLE_SERVICES_JSON secret'ını kullanın."
-              exit 1
-            fi
-          elif [ -n "$GOOGLE_SERVICES_JSON" ]; then
-            echo "GOOGLE_SERVICES_JSON secret kullanılıyor..."
-            printf '%s' "$GOOGLE_SERVICES_JSON" > app/google-services.json
-          fi
-
-          if [ ! -s "app/google-services.json" ]; then
-            echo "::error::app/google-services.json dosyası repoda bulunamadı ve GitHub Secrets (GOOGLE_SERVICES_JSON / GOOGLE_SERVICES_JSON_BASE64) tanımlı değil!"
-            echo "Çözüm 1: GitHub > Settings > Secrets and variables > Actions bölümüne GOOGLE_SERVICES_JSON secret'ı olarak google-services.json içeriğini ekleyin."
-            echo "Çözüm 2: Base64 kullanmak isterseniz GOOGLE_SERVICES_JSON_BASE64 secret'ını ekleyin."
-            echo "Çözüm 3: app/google-services.json dosyasını doğrudan GitHub reposunun app/ klasörüne yükleyin."
-            exit 1
-          fi
-
           python3 - <<'PY'
-          import json, sys
+          import base64, json, os, sys
+
+          os.makedirs("app", exist_ok=True)
+          target_path = "app/google-services.json"
+
+          b64_val = (os.environ.get("GOOGLE_SERVICES_JSON_BASE64") or "").strip()
+          raw_val = (os.environ.get("GOOGLE_SERVICES_JSON") or "").strip()
+
+          if b64_val:
+              print("GOOGLE_SERVICES_JSON_BASE64 secret kullanılıyor...")
+              compact = "".join(b64_val.split())
+              if len(compact) % 4:
+                  compact += "=" * (4 - len(compact) % 4)
+              try:
+                  decoded = base64.b64decode(compact, validate=False)
+                  with open(target_path, "wb") as f:
+                      f.write(decoded)
+              except Exception as e:
+                  print(f"::error::GOOGLE_SERVICES_JSON_BASE64 geçerli bir Base64 metni değil: {e}", file=sys.stderr)
+                  sys.exit(1)
+          elif raw_val:
+              print("GOOGLE_SERVICES_JSON secret kullanılıyor...")
+              if raw_val.startswith("\ufeff"):
+                  raw_val = raw_val.lstrip("\ufeff")
+              with open(target_path, "w", encoding="utf-8") as f:
+                  f.write(raw_val)
+
+          if not os.path.isfile(target_path) or os.path.getsize(target_path) == 0:
+              print("::error::app/google-services.json dosyası repoda bulunamadı ve GitHub Secrets (GOOGLE_SERVICES_JSON / GOOGLE_SERVICES_JSON_BASE64) tanımlı değil!", file=sys.stderr)
+              sys.exit(1)
+
           try:
-              with open("app/google-services.json", "r", encoding="utf-8") as f:
+              with open(target_path, "r", encoding="utf-8-sig") as f:
                   data = json.load(f)
           except Exception as e:
               print(f"::error::app/google-services.json geçerli bir JSON dosyası değil: {e}", file=sys.stderr)
@@ -107,13 +142,11 @@ jobs:
               val = val.replace("\r", "").replace("\n", "").strip()
               if len(val) >= 2 and ((val[0] == '"' and val[-1] == '"') or (val[0] == "'" and val[-1] == "'")):
                   val = val[1:-1].strip()
-              val = val.replace("\\", "\\\\").replace('"', '\\"')
-              return val
+              return val.replace("\\", "\\\\")
 
           lines = []
           for key in ("GEMINI_API_KEY", "FIREBASE_APPCHECK_DEBUG_TOKEN"):
-              raw = os.environ.get(key, "")
-              cleaned = sanitize_for_properties(raw)
+              cleaned = sanitize_for_properties(os.environ.get(key, ""))
               if cleaned:
                   lines.append(f"{key}={cleaned}")
 
@@ -130,46 +163,79 @@ jobs:
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          if [ -z "$KEYSTORE_BASE64" ] || [ -z "$KEYSTORE_PASSWORD" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASSWORD" ]; then
-            echo "=== GitHub Actions Release Signing Secrets Durumu ==="
-            [ -n "$KEYSTORE_BASE64" ] && echo "  [OK] KEYSTORE_BASE64: TANIMLI" || echo "  [X] KEYSTORE_BASE64: EKSİK"
-            [ -n "$KEYSTORE_PASSWORD" ] && echo "  [OK] KEYSTORE_PASSWORD: TANIMLI" || echo "  [X] KEYSTORE_PASSWORD: EKSİK"
-            [ -n "$KEY_ALIAS" ] && echo "  [OK] KEY_ALIAS: TANIMLI" || echo "  [X] KEY_ALIAS: EKSİK"
-            [ -n "$KEY_PASSWORD" ] && echo "  [OK] KEY_PASSWORD: TANIMLI" || echo "  [X] KEY_PASSWORD: EKSİK"
-            echo "::error::Release APK imzalaması için kalıcı keystore secret'ları eksik! Lütfen GitHub > Settings > Secrets and variables > Actions bölümüne KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS ve KEY_PASSWORD secret'larını ekleyin."
-            exit 1
-          fi
+          python3 - <<'PY'
+          import base64, os, sys
 
-          RESOLVED_STORE_PASS="$KEYSTORE_PASSWORD"
-          RESOLVED_KEY_PASS="$KEY_PASSWORD"
-          RESOLVED_ALIAS="$KEY_ALIAS"
+          def clean_secret(val: str) -> str:
+              return (val or "").replace("\r", "").replace("\n", "").strip()
+
+          b64_raw = clean_secret(os.environ.get("KEYSTORE_BASE64", ""))
+          store_pass = clean_secret(os.environ.get("KEYSTORE_PASSWORD", ""))
+          key_alias = clean_secret(os.environ.get("KEY_ALIAS", ""))
+          key_pass = clean_secret(os.environ.get("KEY_PASSWORD", ""))
+
+          missing = [
+              name for name, val in (
+                  ("KEYSTORE_BASE64", b64_raw),
+                  ("KEYSTORE_PASSWORD", store_pass),
+                  ("KEY_ALIAS", key_alias),
+                  ("KEY_PASSWORD", key_pass),
+              ) if not val
+          ]
+          if missing:
+              print("=== GitHub Actions Release Signing Secrets Durumu ===", file=sys.stderr)
+              for name, val in (
+                  ("KEYSTORE_BASE64", b64_raw),
+                  ("KEYSTORE_PASSWORD", store_pass),
+                  ("KEY_ALIAS", key_alias),
+                  ("KEY_PASSWORD", key_pass),
+              ):
+                  status = "[OK] TANIMLI" if val else "[X] EKSİK"
+                  print(f"  {name}: {status}", file=sys.stderr)
+              print(f"::error::Release APK imzalaması için zorunlu GitHub Secret'lar eksik: {', '.join(missing)}", file=sys.stderr)
+              sys.exit(1)
+
+          compact = "".join(b64_raw.split())
+          if (compact.startswith('"') and compact.endswith('"')) or (compact.startswith("'") and compact.endswith("'")):
+              compact = compact[1:-1]
+          if len(compact) % 4:
+              compact += "=" * (4 - len(compact) % 4)
+
+          runner_temp = os.environ.get("RUNNER_TEMP", "/tmp")
+          keystore_tmp = os.path.join(runner_temp, "release-upload-key.jks")
+          try:
+              decoded = base64.b64decode(compact, validate=False)
+          except Exception as e:
+              print(f"::error::KEYSTORE_BASE64 geçerli bir Base64 keystore verisi değil: {e}", file=sys.stderr)
+              sys.exit(1)
+
+          if not decoded:
+              print("::error::KEYSTORE_BASE64 çözümlendi ancak boş dosya üretildi!", file=sys.stderr)
+              sys.exit(1)
+
+          with open(keystore_tmp, "wb") as f:
+              f.write(decoded)
+
+          print(f"Keystore geçici olarak yazıldı ({len(decoded)} bayt).")
+          PY
+
+          RESOLVED_STORE_PASS=$(printf '%s' "$KEYSTORE_PASSWORD" | tr -d '\r\n')
+          RESOLVED_KEY_PASS=$(printf '%s' "$KEY_PASSWORD" | tr -d '\r\n')
+          RESOLVED_ALIAS=$(printf '%s' "$KEY_ALIAS" | tr -d '\r\n')
+          KEYSTORE_TMP="${RUNNER_TEMP:-/tmp}/release-upload-key.jks"
 
           echo "::add-mask::$RESOLVED_STORE_PASS"
           echo "::add-mask::$RESOLVED_KEY_PASS"
 
-          KEYSTORE_TMP="${RUNNER_TEMP:-/tmp}/release-upload-key.jks"
-          rm -f "$KEYSTORE_TMP"
-
-          if ! printf '%s' "$KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > "$KEYSTORE_TMP"; then
-            echo "::error::KEYSTORE_BASE64 geçerli bir Base64 keystore verisi değil!"
-            exit 1
-          fi
-
-          if [ ! -s "$KEYSTORE_TMP" ]; then
-            echo "::error::Çözümlenen keystore dosyası boş!"
-            exit 1
-          fi
-
-          # Verify keystore password, detect keystore type (PKCS12 vs JKS), verify key alias, and extract SHA-256
           STORE_META=$(keytool -list -keystore "$KEYSTORE_TMP" -storepass "$RESOLVED_STORE_PASS" 2>&1) || {
-            echo "::error::Keystore doğrulaması başarısız! KEYSTORE_PASSWORD hatalı veya dosya bozuk."
+            echo "::error::Keystore doğrulaması başarısız! KEYSTORE_PASSWORD hatalı veya KEYSTORE_BASE64 bozuk."
             echo "$STORE_META"
             rm -f "$KEYSTORE_TMP"
             exit 1
           }
 
           CERT_INFO=$(keytool -list -v -keystore "$KEYSTORE_TMP" -storepass "$RESOLVED_STORE_PASS" -alias "$RESOLVED_ALIAS" 2>&1) || {
-            echo "::error::Keystore içinde '$RESOLVED_ALIAS' alias'ı bulunamadı! KEY_ALIAS secret değerini kontrol edin."
+            echo "::error::Keystore içinde belirtilen KEY_ALIAS bulunamadı! KEY_ALIAS secret değerini kontrol edin."
             echo "$CERT_INFO"
             rm -f "$KEYSTORE_TMP"
             exit 1
@@ -182,27 +248,36 @@ jobs:
             exit 1
           fi
 
-          # Gradle signingConfigs.release uses keyAlias = "upload". Map custom KEY_ALIAS on the temp copy without modifying build.gradle.kts.
           EFFECTIVE_KEY_PASS="$RESOLVED_KEY_PASS"
           if echo "$STORE_META" | grep -qi "Keystore type: PKCS12" && [ "$RESOLVED_KEY_PASS" != "$RESOLVED_STORE_PASS" ]; then
-            echo "::warning::PKCS12 keystore tespit edildi; PKCS12 biçiminde anahtar parolası keystore parolasıyla aynı olmalıdır. Store parolası kullanılıyor."
+            echo "::warning::PKCS12 keystore tespit edildi; anahtar parolası olarak store parolası kullanılıyor."
             EFFECTIVE_KEY_PASS="$RESOLVED_STORE_PASS"
           fi
+          echo "::add-mask::$EFFECTIVE_KEY_PASS"
 
-          if [ "$RESOLVED_ALIAS" != "upload" ]; then
-            keytool -changealias \
+          # Gradle signingConfigs.release uses keyAlias = "upload".
+          # Compare case-insensitively because JKS/PKCS12 treat "Upload" and "upload" as identical aliases.
+          if [ "${RESOLVED_ALIAS,,}" != "upload" ]; then
+            if ! CHANGE_OUT=$(keytool -changealias \
               -keystore "$KEYSTORE_TMP" \
               -storepass "$RESOLVED_STORE_PASS" \
               -alias "$RESOLVED_ALIAS" \
               -destalias "upload" \
-              -keypass "$EFFECTIVE_KEY_PASS"
-            echo "Geçici keystore alias'ı '$RESOLVED_ALIAS' -> 'upload' olarak eşlendi (sertifika değişmedi)."
+              -keypass "$EFFECTIVE_KEY_PASS" 2>&1); then
+              echo "::error::Keystore alias'ı 'upload' olarak eşlenemedi! KEY_PASSWORD veya KEY_ALIAS değerini kontrol edin."
+              echo "$CHANGE_OUT"
+              rm -f "$KEYSTORE_TMP"
+              exit 1
+            fi
+            echo "Geçici keystore alias'ı 'upload' olarak eşlendi (sertifika değişmedi)."
           fi
 
-          echo "KEYSTORE_PATH=$KEYSTORE_TMP" >> "$GITHUB_ENV"
-          echo "STORE_PASSWORD=$RESOLVED_STORE_PASS" >> "$GITHUB_ENV"
-          echo "KEY_PASSWORD=$EFFECTIVE_KEY_PASS" >> "$GITHUB_ENV"
-          echo "EXPECTED_CERT_SHA256=$EXPECTED_CERT_SHA256" >> "$GITHUB_ENV"
+          {
+            echo "KEYSTORE_PATH=$KEYSTORE_TMP"
+            echo "STORE_PASSWORD=$RESOLVED_STORE_PASS"
+            echo "KEY_PASSWORD=$EFFECTIVE_KEY_PASS"
+            echo "EXPECTED_CERT_SHA256=$EXPECTED_CERT_SHA256"
+          } >> "$GITHUB_ENV"
           echo "Kalıcı release keystore doğrulandı. SHA-256: $EXPECTED_CERT_SHA256"
 
           if [ ! -f "debug.keystore" ] && [ -f "debug.keystore.base64" ]; then
@@ -252,27 +327,36 @@ jobs:
           max_released_semver = None
           existing_tags = set()
 
+          def gh_get(url: str):
+              req = urllib.request.Request(url)
+              req.add_header("Accept", "application/vnd.github.v3+json")
+              req.add_header("User-Agent", "BSR-CI-Versioning")
+              if token:
+                  req.add_header("Authorization", f"Bearer {token}")
+              with urllib.request.urlopen(req, timeout=15) as resp:
+                  return json.loads(resp.read().decode("utf-8"))
+
           if repo:
               try:
-                  req = urllib.request.Request(f"https://api.github.com/repos/{repo}/releases?per_page=100")
-                  req.add_header("Accept", "application/vnd.github.v3+json")
-                  req.add_header("User-Agent", "BSR-CI-Versioning")
-                  if token:
-                      req.add_header("Authorization", f"Bearer {token}")
-                  with urllib.request.urlopen(req, timeout=15) as resp:
-                      releases = json.loads(resp.read().decode("utf-8"))
-                      for rel in releases:
-                          tag = str(rel.get("tag_name", "")).strip()
-                          if tag:
-                              existing_tags.add(tag)
-                              tag_semver = parse_semver_tuple(tag)
-                              if max_released_semver is None or tag_semver > max_released_semver:
-                                  max_released_semver = tag_semver
-                          body = str(rel.get("body", ""))
-                          for match in re.findall(r'versionCode[\s)*`]*[:=][\s*`]*(\d+)', body, re.IGNORECASE):
-                              max_released_code = max(max_released_code, int(match))
+                  for rel in gh_get(f"https://api.github.com/repos/{repo}/releases?per_page=100"):
+                      tag = str(rel.get("tag_name", "")).strip()
+                      if tag:
+                          existing_tags.add(tag)
+                          tag_semver = parse_semver_tuple(tag)
+                          if max_released_semver is None or tag_semver > max_released_semver:
+                              max_released_semver = tag_semver
+                      body = str(rel.get("body", ""))
+                      for match in re.findall(r'versionCode[\s)*`]*[:=][\s*`]*(\d+)', body, re.IGNORECASE):
+                          max_released_code = max(max_released_code, int(match))
+                  for tag_obj in gh_get(f"https://api.github.com/repos/{repo}/tags?per_page=100"):
+                      tag = str(tag_obj.get("name", "")).strip()
+                      if tag and tag.startswith(("v", "V")):
+                          existing_tags.add(tag)
+                          tag_semver = parse_semver_tuple(tag)
+                          if max_released_semver is None or tag_semver > max_released_semver:
+                              max_released_semver = tag_semver
               except Exception as e:
-                  print(f"Önceki release sorgulaması atlandı ({e})")
+                  print(f"Önceki release/tag sorgulaması atlandı ({e})")
 
           next_code = max(base_code, max_released_code + 1)
 
@@ -307,11 +391,16 @@ jobs:
       - name: Generate Firebase Resources & Verify default_web_client_id
         run: |
           ./gradlew :app:processReleaseGoogleServices --no-daemon --stacktrace
-          if ! grep -q "default_web_client_id" app/build/generated/res/processReleaseGoogleServices/values/values.xml; then
-            echo "::error::default_web_client_id resource'u Google Services tarafından üretilemedi!"
+          VALUES_XML=$(find app/build/generated/res -name "values.xml" -path "*Release*" 2>/dev/null | head -n 1)
+          if [ -z "$VALUES_XML" ] || [ ! -f "$VALUES_XML" ]; then
+            echo "::error::Google Services release resource dosyası (values.xml) üretilemedi!"
             exit 1
           fi
-          echo "default_web_client_id resource başarıyla doğrulandı."
+          if ! grep -q "default_web_client_id" "$VALUES_XML"; then
+            echo "::error::default_web_client_id resource'u Google Services tarafından üretilemedi ($VALUES_XML)!"
+            exit 1
+          fi
+          echo "default_web_client_id resource başarıyla doğrulandı: $VALUES_XML"
 
       - name: Build Release Android APK
         run: ./gradlew :app:assembleRelease --no-daemon --stacktrace
@@ -319,58 +408,79 @@ jobs:
       - name: Locate, Verify APK & Rename
         id: find_apk
         run: |
-          set +e
           APK_PATH=""
           if [ -d "app/build/outputs/apk/release" ]; then
-            APK_PATH=$(find app/build/outputs/apk/release -name "*.apk" 2>/dev/null | head -n 1)
+            APK_PATH=$(find app/build/outputs/apk/release -maxdepth 2 -type f -name "*.apk" ! -name "*-unsigned.apk" | head -n 1 || true)
           fi
-          set -e
 
-          if [ -z "$APK_PATH" ] || [ ! -f "$APK_PATH" ]; then
-            echo "::error::Derlenen Release APK bulunamadı!"
+          if [ -z "$APK_PATH" ] || [ ! -s "$APK_PATH" ]; then
+            if [ -d "app/build/outputs/apk/release" ]; then
+              ls -la app/build/outputs/apk/release || true
+            fi
+            echo "::error::İmzalanmış Release APK bulunamadı! Keystore yapılandırmasını ve assembleRelease çıktısını kontrol edin."
             exit 1
           fi
 
-          # Verify APK signature and extract package/version/certificate metadata
-          APKSIGNER=$(find "$ANDROID_HOME/build-tools" "$ANDROID_SDK_ROOT/build-tools" -name "apksigner" 2>/dev/null | head -n 1)
-          AAPT2=$(find "$ANDROID_HOME/build-tools" "$ANDROID_SDK_ROOT/build-tools" -name "aapt2" 2>/dev/null | head -n 1)
+          SEARCH_DIRS=()
+          [ -n "${ANDROID_HOME:-}" ] && [ -d "$ANDROID_HOME/build-tools" ] && SEARCH_DIRS+=("$ANDROID_HOME/build-tools")
+          [ -n "${ANDROID_SDK_ROOT:-}" ] && [ "${ANDROID_SDK_ROOT:-}" != "${ANDROID_HOME:-}" ] && [ -d "$ANDROID_SDK_ROOT/build-tools" ] && SEARCH_DIRS+=("$ANDROID_SDK_ROOT/build-tools")
 
-          CERT_SHA256=""
-          if [ -n "$APKSIGNER" ]; then
-            SIGN_OUT=$("$APKSIGNER" verify --print-certs "$APK_PATH")
-            echo "$SIGN_OUT"
-            CERT_SHA256=$(echo "$SIGN_OUT" | grep -i "SHA-256 digest" | head -n 1 | awk '{print $NF}' | tr '[:upper:]' '[:lower:]')
-            if [ -n "$EXPECTED_CERT_SHA256" ] && [ "$CERT_SHA256" != "$EXPECTED_CERT_SHA256" ]; then
-              echo "::error::APK imzası keystore parmak iziyle uyuşmuyor! Beklenen: $EXPECTED_CERT_SHA256, Gerçekleşen: $CERT_SHA256"
-              exit 1
-            fi
+          if [ ${#SEARCH_DIRS[@]} -eq 0 ]; then
+            echo "::error::Android SDK build-tools dizini bulunamadı!"
+            exit 1
           fi
 
-          if [ -n "$AAPT2" ]; then
-            BADGING=$("$AAPT2" dump badging "$APK_PATH" | head -n 3)
-            echo "$BADGING"
-            if ! echo "$BADGING" | grep -q "name='com.aistudio.blacksearobotics.kxnqpv'"; then
-              echo "::error::APK applicationId beklenen değerle (com.aistudio.blacksearobotics.kxnqpv) eşleşmiyor!"
-              exit 1
-            fi
+          APKSIGNER=$(find "${SEARCH_DIRS[@]}" -type f -name "apksigner" | sort -Vr | head -n 1 || true)
+          AAPT2=$(find "${SEARCH_DIRS[@]}" -type f -name "aapt2" | sort -Vr | head -n 1 || true)
+
+          if [ -z "$APKSIGNER" ] || [ -z "$AAPT2" ]; then
+            echo "::error::APK doğrulaması için apksigner veya aapt2 bulunamadı (APKSIGNER=$APKSIGNER, AAPT2=$AAPT2)."
+            exit 1
           fi
 
-          TAG="${CI_RELEASE_TAG:-v${CI_VERSION_NAME:-1.0.5}}"
+          SIGN_OUT=$("$APKSIGNER" verify --print-certs "$APK_PATH")
+          echo "$SIGN_OUT"
+          CERT_SHA256=$(echo "$SIGN_OUT" | grep -i "SHA-256 digest" | head -n 1 | awk '{print $NF}' | tr '[:upper:]' '[:lower:]')
+          if [ -z "$CERT_SHA256" ]; then
+            echo "::error::APK içinden sertifika SHA-256 parmak izi okunamadı!"
+            exit 1
+          fi
+          if [ -n "${EXPECTED_CERT_SHA256:-}" ] && [ "$CERT_SHA256" != "$EXPECTED_CERT_SHA256" ]; then
+            echo "::error::APK imzası keystore parmak iziyle uyuşmuyor! Beklenen: $EXPECTED_CERT_SHA256, Gerçekleşen: $CERT_SHA256"
+            exit 1
+          fi
+
+          BADGING=$("$AAPT2" dump badging "$APK_PATH" | head -n 3)
+          echo "$BADGING"
+          if ! echo "$BADGING" | grep -q "name='com.aistudio.blacksearobotics.kxnqpv'"; then
+            echo "::error::APK applicationId beklenen değerle (com.aistudio.blacksearobotics.kxnqpv) eşleşmiyor!"
+            exit 1
+          fi
+
+          TAG="${CI_RELEASE_TAG:-v${CI_VERSION_NAME:-1.0.12}}"
           FINAL_APK_NAME="BlackseaRobotics-${TAG}.apk"
           cp "$APK_PATH" "${FINAL_APK_NAME}"
 
+          if [ ! -s "${FINAL_APK_NAME}" ]; then
+            echo "::error::Kopyalanan APK dosyası boş veya oluşturulamadı (${FINAL_APK_NAME})!"
+            exit 1
+          fi
+
           SHA256=$(sha256sum "${FINAL_APK_NAME}" | awk '{print $1}')
 
-          echo "apk_path=${FINAL_APK_NAME}" >> $GITHUB_OUTPUT
-          echo "tag_name=${TAG}" >> $GITHUB_OUTPUT
-          echo "sha256=${SHA256}" >> $GITHUB_OUTPUT
-          echo "cert_sha256=${CERT_SHA256}" >> $GITHUB_OUTPUT
-          echo "version_code=${CI_VERSION_CODE}" >> $GITHUB_OUTPUT
-          echo "version_name=${CI_VERSION_NAME}" >> $GITHUB_OUTPUT
-          echo "Release APK Verified: ${FINAL_APK_NAME} (Version: ${CI_VERSION_NAME}, Code: ${CI_VERSION_CODE}, SHA256: ${SHA256}, CertSHA256: ${CERT_SHA256})"
+          {
+            echo "apk_path=${FINAL_APK_NAME}"
+            echo "tag_name=${TAG}"
+            echo "sha256=${SHA256}"
+            echo "cert_sha256=${CERT_SHA256}"
+            echo "version_code=${CI_VERSION_CODE:-13}"
+            echo "version_name=${CI_VERSION_NAME:-1.0.12}"
+          } >> "$GITHUB_OUTPUT"
+          echo "Release APK Verified: ${FINAL_APK_NAME} (Version: ${CI_VERSION_NAME:-1.0.12}, Code: ${CI_VERSION_CODE:-13}, SHA256: ${SHA256}, CertSHA256: ${CERT_SHA256})"
 
       - name: Upload Release APK to GitHub Actions Artifacts
-        uses: actions/upload-artifact@v4
+        if: success() && steps.find_apk.outputs.apk_path != ''
+        uses: actions/upload-artifact@v6
         with:
           name: BlackseaRobotics-${{ steps.find_apk.outputs.tag_name }}-APK
           path: ${{ steps.find_apk.outputs.apk_path }}
@@ -378,41 +488,50 @@ jobs:
           retention-days: 30
 
       - name: Extract Release Notes & Metadata
+        if: success() && steps.find_apk.outputs.apk_path != ''
         id: notes
+        env:
+          INPUT_CHANGELOG: ${{ github.event.inputs.changelog }}
+          INPUT_FORCE_UPDATE: ${{ github.event.inputs.force_update }}
+          TAG_NAME: ${{ steps.find_apk.outputs.tag_name }}
+          SHA256: ${{ steps.find_apk.outputs.sha256 }}
+          CERT_SHA256: ${{ steps.find_apk.outputs.cert_sha256 }}
+          VERSION_CODE: ${{ steps.find_apk.outputs.version_code }}
+          VERSION_NAME: ${{ steps.find_apk.outputs.version_name }}
         run: |
-          INPUT_LOG="${{ github.event.inputs.changelog }}"
-          FORCE="${{ github.event.inputs.force_update }}"
-          SHA="${{ steps.find_apk.outputs.sha256 }}"
-          CERT_SHA="${{ steps.find_apk.outputs.cert_sha256 }}"
-          VC="${{ steps.find_apk.outputs.version_code }}"
-          VN="${{ steps.find_apk.outputs.version_name }}"
+          python3 - <<'PY'
+          import os
 
-          if [ -z "$INPUT_LOG" ]; then
-            INPUT_LOG="Blacksea Robotics Mobil Uygulama Güncellemesi"
-          fi
-          if [ -z "$FORCE" ]; then
-            FORCE="false"
-          fi
+          changelog = (os.environ.get("INPUT_CHANGELOG") or "").strip() or "Blacksea Robotics Mobil Uygulama Güncellemesi"
+          force = (os.environ.get("INPUT_FORCE_UPDATE") or "").strip().lower()
+          force = "true" if force == "true" else "false"
 
-          cat <<EOF > release_notes.md
-          ### 🤖 Blacksea Robotics Güncellemesi (${{ steps.find_apk.outputs.tag_name }})
-          ${INPUT_LOG}
-
-          ---
-          versionCode: ${VC}
-          versionName: ${VN}
-          applicationId: com.aistudio.blacksearobotics.kxnqpv
-          sha256: ${SHA}
-          certSha256: ${CERT_SHA}
-          forceUpdate: ${FORCE}
-          EOF
+          notes = (
+              f"### 🤖 Blacksea Robotics Güncellemesi ({os.environ.get('TAG_NAME', '')})\n"
+              f"{changelog}\n\n"
+              "---\n"
+              f"versionCode: {os.environ.get('VERSION_CODE', '')}\n"
+              f"versionName: {os.environ.get('VERSION_NAME', '')}\n"
+              "applicationId: com.aistudio.blacksearobotics.kxnqpv\n"
+              f"sha256: {os.environ.get('SHA256', '')}\n"
+              f"certSha256: {os.environ.get('CERT_SHA256', '')}\n"
+              f"forceUpdate: {force}\n"
+          )
+          with open("release_notes.md", "w", encoding="utf-8") as f:
+              f.write(notes)
+          PY
 
       - name: Publish GitHub Release via CLI
+        if: success() && steps.find_apk.outputs.apk_path != ''
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.find_apk.outputs.tag_name }}
+          APK: ${{ steps.find_apk.outputs.apk_path }}
         run: |
-          TAG="${{ steps.find_apk.outputs.tag_name }}"
-          APK="${{ steps.find_apk.outputs.apk_path }}"
+          if [ ! -s "$APK" ]; then
+            echo "::error::Release için yüklenecek APK dosyası bulunamadı ($APK)!"
+            exit 1
+          fi
 
           if gh release view "$TAG" >/dev/null 2>&1; then
             echo "Mevcut sürüm ($TAG) güncelleniyor..."
@@ -432,4 +551,4 @@ jobs:
       - name: Cleanup Temporary Keystore & Secrets
         if: always()
         run: |
-          rm -f "${RUNNER_TEMP:-/tmp}/release-upload-key.jks" ".env" "release_notes.md"
+          rm -f "${RUNNER_TEMP:-/tmp}/release-upload-key.jks" ".env" "release_notes.md" "BlackseaRobotics-"*.apk
