@@ -174,6 +174,33 @@ class MembershipEntitlementService(
         }
     }
 
+    /**
+     * Always enforces the current owned-team creation quota:
+     * - Free: up to 1 active team (closing/deleting frees the slot immediately)
+     * - Plus (when active): up to 3 active teams
+     * - Pro (when active): unlimited
+     */
+    fun evaluateOwnedTeamCreationLimit(
+        membership: AccountMembership?,
+        currentOwnedTeamsCount: Int,
+        nowMs: Long = System.currentTimeMillis()
+    ): TeamCreationDecision {
+        val safeCount = currentOwnedTeamsCount.coerceAtLeast(0)
+        val activePlan = membership?.effectiveActivePlan(nowMs) ?: SubscriptionPlanId.FREE
+        val entitlements = PlanEntitlements.forPlan(activePlan)
+        return when (val limit = entitlements.teamCreationLimit) {
+            TeamCreationLimit.Unlimited -> TeamCreationDecision.AllowedUnlimited
+            TeamCreationLimit.ExistingFreeRights -> TeamCreationDecision.AllowedExistingFreeRights
+            is TeamCreationLimit.MaxTeams -> {
+                if (safeCount < limit.limit) {
+                    TeamCreationDecision.AllowedWithinLimit(safeCount, limit.limit)
+                } else {
+                    TeamCreationDecision.DeniedLimitReached(safeCount, limit.limit, activePlan)
+                }
+            }
+        }
+    }
+
     fun checkPurchaseAvailability(planId: SubscriptionPlanId): PurchaseAvailability {
         if (planId == SubscriptionPlanId.FREE) {
             return PurchaseAvailability.NotApplicableForFreePlan
@@ -183,6 +210,76 @@ class MembershipEntitlementService(
             PurchaseAvailability.Available
         } else {
             PurchaseAvailability.NotActiveYet
+        }
+    }
+}
+
+/**
+ * Computes which owned teams stay active and which excess teams enter or expire
+ * the 15-day grace period when a user's membership drops below their owned team count.
+ */
+object GracePeriodEvaluator {
+    data class OwnedTeamGraceState(
+        val teamId: String,
+        val isExcess: Boolean,
+        val shouldStartGrace: Boolean,
+        val shouldClearGrace: Boolean,
+        val isGraceExpired: Boolean,
+        val graceEndsAtMs: Long,
+        val remainingDays: Int
+    )
+
+    fun evaluate(
+        ownedTeams: List<com.example.model.TeamInfo>,
+        membership: AccountMembership?,
+        nowMs: Long = System.currentTimeMillis()
+    ): List<OwnedTeamGraceState> {
+        val activePlan = membership?.effectiveActivePlan(nowMs) ?: SubscriptionPlanId.FREE
+        val maxAllowed = when (val limit = PlanEntitlements.forPlan(activePlan).teamCreationLimit) {
+            is TeamCreationLimit.MaxTeams -> limit.limit
+            TeamCreationLimit.Unlimited -> Int.MAX_VALUE
+            TeamCreationLimit.ExistingFreeRights -> Int.MAX_VALUE
+        }
+        val countable = ownedTeams
+            .filter { it.countsTowardCreationQuota() }
+            .sortedBy { it.createdAt?.toDate()?.time ?: Long.MAX_VALUE }
+
+        return countable.mapIndexed { index, team ->
+            val isExcess = index >= maxAllowed
+            if (!isExcess) {
+                OwnedTeamGraceState(
+                    teamId = team.id,
+                    isExcess = false,
+                    shouldStartGrace = false,
+                    shouldClearGrace = team.gracePeriodEndsAtMs > 0L,
+                    isGraceExpired = false,
+                    graceEndsAtMs = 0L,
+                    remainingDays = 0
+                )
+            } else if (team.gracePeriodEndsAtMs <= 0L) {
+                val endsAt = nowMs + com.example.model.TEAM_GRACE_PERIOD_MS
+                OwnedTeamGraceState(
+                    teamId = team.id,
+                    isExcess = true,
+                    shouldStartGrace = true,
+                    shouldClearGrace = false,
+                    isGraceExpired = false,
+                    graceEndsAtMs = endsAt,
+                    remainingDays = com.example.model.TEAM_GRACE_PERIOD_DAYS.toInt()
+                )
+            } else {
+                val expired = nowMs >= team.gracePeriodEndsAtMs
+                val remaining = team.remainingGraceDays(nowMs)
+                OwnedTeamGraceState(
+                    teamId = team.id,
+                    isExcess = true,
+                    shouldStartGrace = false,
+                    shouldClearGrace = false,
+                    isGraceExpired = expired,
+                    graceEndsAtMs = team.gracePeriodEndsAtMs,
+                    remainingDays = remaining
+                )
+            }
         }
     }
 }

@@ -175,6 +175,29 @@ object TeamAppealStatus {
     }
 }
 
+object TeamCategory {
+    const val SCHOOL = "school"
+    const val PERSONAL = "personal"
+
+    val ALL = listOf(SCHOOL, PERSONAL)
+
+    fun normalize(raw: String?): String = when (raw?.trim()?.lowercase(java.util.Locale.ROOT)) {
+        PERSONAL -> PERSONAL
+        else -> SCHOOL
+    }
+
+    fun isPersonal(raw: String?): Boolean = normalize(raw) == PERSONAL
+    fun isSchool(raw: String?): Boolean = normalize(raw) == SCHOOL
+
+    fun displayName(raw: String?): String = when (normalize(raw)) {
+        PERSONAL -> "Kişisel Takım"
+        else -> "Okul Takımı"
+    }
+}
+
+const val TEAM_GRACE_PERIOD_DAYS = 15L
+const val TEAM_GRACE_PERIOD_MS = TEAM_GRACE_PERIOD_DAYS * 24L * 60L * 60L * 1000L
+
 enum class TeamLogoPreset(val key: String, val label: String) {
     BSR_PHOENIX("bsr_phoenix", "BlackSea Phoenix"),
     ROCKET("rocket", "Roket / TEKNOFEST"),
@@ -242,6 +265,10 @@ data class TeamInfo(
     val appealByUserId: String = "",
     val appealByName: String = "",
     val appealSubmittedAt: Timestamp? = null,
+    val teamCategory: String = TeamCategory.SCHOOL,
+    val gracePeriodEndsAtMs: Long = 0L,
+    val graceReason: String = "",
+    val closedReason: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
@@ -251,6 +278,25 @@ data class TeamInfo(
     fun isUnderReview(): Boolean = TeamStatus.isUnderReview(status)
     fun isRejected(): Boolean = TeamStatus.isRejected(status)
     fun isWorkspaceBlocked(): Boolean = TeamStatus.isWorkspaceBlocked(status)
+    fun isPersonalTeam(): Boolean = TeamCategory.isPersonal(teamCategory)
+    fun isSchoolTeam(): Boolean = TeamCategory.isSchool(teamCategory)
+
+    fun isInGracePeriod(nowMs: Long = System.currentTimeMillis()): Boolean =
+        gracePeriodEndsAtMs > 0L && nowMs < gracePeriodEndsAtMs && !isRejected()
+
+    fun isGraceExpired(nowMs: Long = System.currentTimeMillis()): Boolean =
+        gracePeriodEndsAtMs > 0L && nowMs >= gracePeriodEndsAtMs
+
+    fun remainingGraceDays(nowMs: Long = System.currentTimeMillis()): Int {
+        if (!isInGracePeriod(nowMs)) return 0
+        val remainingMs = gracePeriodEndsAtMs - nowMs
+        val dayMs = 24L * 60L * 60L * 1000L
+        return ((remainingMs + dayMs - 1L) / dayMs).toInt().coerceIn(1, TEAM_GRACE_PERIOD_DAYS.toInt())
+    }
+
+    /** Counts toward the owner's active team creation quota (excludes main team and closed/rejected teams). */
+    fun countsTowardCreationQuota(): Boolean =
+        !isMainTeam && id != PLATFORM_MAIN_TEAM_ID && !isRejected() && closedReason.isBlank()
 
     companion object {
         fun mainBlackseaTeam(): TeamInfo = TeamInfo(
@@ -283,6 +329,85 @@ data class TeamReopenWatch(
     val userId: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null
 )
+
+/**
+ * Privacy-safe public user projection shown in Topluluk > Kullanıcılar.
+ * Deliberately excludes email addresses, FCM tokens, blockedUserIds, and internal flags.
+ */
+data class CommunityUserSummary(
+    val userId: String,
+    val displayName: String,
+    val username: String,
+    val photoUrl: String = ""
+) {
+    fun formattedUsername(): String {
+        val clean = username.trim().removePrefix("@")
+        return if (clean.isNotBlank()) "@$clean" else ""
+    }
+
+    fun avatarInitial(): String =
+        displayName.trim().firstOrNull()?.uppercaseChar()?.toString()
+            ?: username.trim().removePrefix("@").firstOrNull()?.uppercaseChar()?.toString()
+            ?: "Ü"
+
+    companion object {
+        fun fromProfile(profile: UserProfile): CommunityUserSummary? {
+            val uid = profile.userId.ifBlank { profile.id }.trim()
+            if (uid.isBlank()) return null
+            val first = profile.firstName.trim()
+            val last = profile.lastName.trim()
+            val safeName = when {
+                first.isNotBlank() && last.isNotBlank() -> "$first $last"
+                profile.displayName.trim().isNotBlank() && profile.displayName != "Takım Üyesi" -> profile.displayName.trim()
+                profile.username.trim().isNotBlank() -> profile.username.trim()
+                else -> "Üye"
+            }
+            val safeUsername = profile.username.trim().removePrefix("@")
+            return CommunityUserSummary(
+                userId = uid,
+                displayName = safeName,
+                username = safeUsername,
+                photoUrl = profile.photoUrl.trim()
+            )
+        }
+    }
+}
+
+object TeamInviteStatus {
+    const val PENDING = "pending"
+    const val ACCEPTED = "accepted"
+    const val REJECTED = "rejected"
+    const val CANCELLED = "cancelled"
+
+    fun isPending(status: String?): Boolean = status.equals(PENDING, ignoreCase = true)
+    fun isAccepted(status: String?): Boolean = status.equals(ACCEPTED, ignoreCase = true)
+    fun isRejected(status: String?): Boolean = status.equals(REJECTED, ignoreCase = true)
+    fun isCancelled(status: String?): Boolean = status.equals(CANCELLED, ignoreCase = true)
+}
+
+@Keep
+@IgnoreExtraProperties
+data class TeamInvite(
+    @DocumentId val id: String = "",
+    val teamId: String = "",
+    val teamName: String = "",
+    val teamShortCode: String = "",
+    val teamCategory: String = TeamCategory.SCHOOL,
+    val teamAccentColorHex: String = "#0284C7",
+    val invitedUserId: String = "",
+    val invitedUsername: String = "",
+    val invitedByUserId: String = "",
+    val invitedByName: String = "",
+    val status: String = TeamInviteStatus.PENDING,
+    val message: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    fun isPending(): Boolean = TeamInviteStatus.isPending(status)
+    fun isAccepted(): Boolean = TeamInviteStatus.isAccepted(status)
+    fun isRejected(): Boolean = TeamInviteStatus.isRejected(status)
+    fun isCancelled(): Boolean = TeamInviteStatus.isCancelled(status)
+}
 
 @Keep
 @IgnoreExtraProperties

@@ -611,7 +611,9 @@ fun TeamDiscoveryDialogsHost(
     onDismissCreateTeam: () -> Unit,
     onTeamCreatedSuccess: () -> Unit,
     showCreateTeamSuccessDialog: Boolean,
-    onDismissCreateTeamSuccess: () -> Unit
+    onDismissCreateTeamSuccess: () -> Unit,
+    accountMembership: com.example.membership.AccountMembership? = null,
+    currentOwnedTeamsCount: Int = 0
 ) {
     val context = LocalContext.current
     val ext = MaterialTheme.blackseaColors
@@ -892,6 +894,8 @@ fun TeamDiscoveryDialogsHost(
                             ?: firebaseUser?.displayName.orEmpty(),
                         founderPhotoUrl = currentUserProfile?.photoUrl?.ifBlank { null }
                             ?: firebaseUser?.photoUrl?.toString().orEmpty(),
+                        accountMembership = accountMembership,
+                        currentOwnedTeamsCount = currentOwnedTeamsCount,
                         onBackClick = onDismissCreateTeam,
                         onSubmitted = onTeamCreatedSuccess
                     )
@@ -907,15 +911,15 @@ fun TeamDiscoveryDialogsHost(
             icon = {
                 Icon(
                     imageVector = Icons.Default.CheckCircle,
-                    contentDescription = "Başvuru Gönderildi",
+                    contentDescription = "Ekip Oluşturuldu",
                     tint = ext.emeraldText,
                     modifier = Modifier.size(34.dp)
                 )
             },
-            title = { Text("Başvurunuz Gönderildi", fontWeight = FontWeight.Bold) },
+            title = { Text("Ekibiniz Hazır!", fontWeight = FontWeight.Bold) },
             text = {
                 Text(
-                    text = "Takım oluşturma başvurunuz BlackSea Robotics yöneticilerine gönderildi. Onaylandığında bildirim alacaksınız ve ekibinizin bağımsız çalışma alanı otomatik olarak açılacaktır.",
+                    text = "Ekibiniz hemen oluşturuldu ve aktif hale getirildi. Topluluk > Kullanıcılar sekmesinden üyelere davet gönderebilir ve çalışma alanınızı kullanmaya başlayabilirsiniz.",
                     fontSize = 13.sp,
                     color = ext.textSecondary,
                     lineHeight = 19.sp
@@ -927,7 +931,7 @@ fun TeamDiscoveryDialogsHost(
                     colors = ButtonDefaults.buttonColors(containerColor = ext.accentBlueSolid, contentColor = Color.White),
                     modifier = Modifier.heightIn(min = 48.dp)
                 ) {
-                    Text("Tamam", fontWeight = FontWeight.Bold)
+                    Text("Harika", fontWeight = FontWeight.Bold)
                 }
             }
         )
@@ -1041,6 +1045,28 @@ fun MyActiveTeamCard(
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 TeamBadge(teamName = membership.subTeam.ifBlank { TeamType.GENERAL.displayName })
+                if (!team.isMainTeam) {
+                    Surface(shape = RoundedCornerShape(8.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
+                        Text(
+                            text = com.example.model.TeamCategory.displayName(team.teamCategory),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = ext.textSecondary,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+                if (team.isInGracePeriod()) {
+                    Surface(shape = RoundedCornerShape(8.dp), color = ext.amberText.copy(alpha = 0.16f)) {
+                        Text(
+                            text = "Ek Süre: ${team.remainingGraceDays()} gün",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = ext.amberText,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
+                }
                 if (isBlocked) {
                     Surface(shape = RoundedCornerShape(8.dp), color = blockColor.copy(alpha = 0.14f)) {
                         Text(

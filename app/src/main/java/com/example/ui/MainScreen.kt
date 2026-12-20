@@ -166,7 +166,7 @@ import com.google.firebase.auth.auth
 enum class NavItem(val route: String, val title: String) {
     HOME("home", "Ana Sayfa"),
     ROOMS("rooms", "Odalar"),
-    TEAMS("teams", "Takımlar"),
+    TEAMS("teams", "Topluluk"),
     MATERIALS("materials", "Materyaller"),
     WORKSPACE("workspace", "Atölye"),
     ADMIN("admin", "Yönetici"),
@@ -258,9 +258,21 @@ fun MainScreen(
         repository.observeMyMemberships(currentUserId)
     }.collectAsState(initial = null)
     val myMemberships = myMembershipsState.orEmpty()
+    val membershipRepository = remember(repository) { com.example.membership.MembershipRepository(repository.db) }
+    val accountMembership by remember(currentUserId) {
+        membershipRepository.observeAccountMembership(currentUserId)
+    }.collectAsState(initial = com.example.membership.AccountMembership.freeFor(currentUserId))
     val myTeamApplications by remember(currentUserId) {
         repository.observeMyTeamApplications(currentUserId)
     }.collectAsState(initial = emptyList())
+    LaunchedEffect(currentUserId, approvedTeams, myTeamApplications, accountMembership) {
+        val owned = (approvedTeams + myTeamApplications)
+            .filter { it.id.isNotBlank() && it.founderId == currentUserId && it.countsTowardCreationQuota() }
+            .distinctBy { it.id }
+        if (owned.size > 1) {
+            repository.syncOwnedTeamGracePeriods(owned, accountMembership)
+        }
+    }
 
     val isPlatformAdmin = remember(currentUserProfile) {
         currentUserProfile?.isPlatformManagerAccount() == true ||
@@ -705,8 +717,8 @@ fun MainScreen(
                             NavigationRailItem(
                                 selected = currentTab == NavItem.TEAMS,
                                 onClick = { currentTab = NavItem.TEAMS },
-                                icon = { Icon(Icons.Default.Groups, contentDescription = "Takımlar") },
-                                label = { Text("Takımlar", fontSize = 11.sp) },
+                                icon = { Icon(Icons.Default.Groups, contentDescription = "Topluluk") },
+                                label = { Text("Topluluk", fontSize = 11.sp) },
                                 colors = railColors,
                                 modifier = Modifier.testTag("nav_rail_teams")
                             )
@@ -732,8 +744,8 @@ fun MainScreen(
                             NavigationRailItem(
                                 selected = currentTab == NavItem.TEAMS,
                                 onClick = { currentTab = NavItem.TEAMS },
-                                icon = { Icon(Icons.Default.Groups, contentDescription = "Takımlar") },
-                                label = { Text("Takımlar", fontSize = 11.sp) },
+                                icon = { Icon(Icons.Default.Groups, contentDescription = "Topluluk") },
+                                label = { Text("Topluluk", fontSize = 11.sp) },
                                 colors = railColors,
                                 modifier = Modifier.testTag("nav_rail_teams")
                             )
@@ -809,6 +821,7 @@ fun MainScreen(
                                 myMemberships = myMemberships,
                                 myTeamApplications = myTeamApplications,
                                 watchedTeamIds = watchedTeamIds,
+                                accountMembership = accountMembership,
                                 isAdmin = showAdminTab,
                                 isPlatformAdmin = isPlatformAdmin,
                                 updateManager = updateManager,
@@ -1021,8 +1034,8 @@ fun MainScreen(
                                 NavigationBarItem(
                                     selected = currentTab == NavItem.TEAMS,
                                     onClick = { currentTab = NavItem.TEAMS },
-                                    icon = { Icon(Icons.Default.Groups, contentDescription = "Takımlar") },
-                                    label = { Text("Takımlar", fontSize = 10.sp, maxLines = 1) },
+                                    icon = { Icon(Icons.Default.Groups, contentDescription = "Topluluk") },
+                                    label = { Text("Topluluk", fontSize = 10.sp, maxLines = 1) },
                                     colors = navBarColors,
                                     modifier = Modifier.testTag("nav_teams")
                                 )
@@ -1039,8 +1052,8 @@ fun MainScreen(
                                 NavigationBarItem(
                                     selected = currentTab == NavItem.TEAMS,
                                     onClick = { currentTab = NavItem.TEAMS },
-                                    icon = { Icon(Icons.Default.Groups, contentDescription = "Takımlar") },
-                                    label = { Text("Takımlar", fontSize = 10.sp, maxLines = 1) },
+                                    icon = { Icon(Icons.Default.Groups, contentDescription = "Topluluk") },
+                                    label = { Text("Topluluk", fontSize = 10.sp, maxLines = 1) },
                                     colors = navBarColors,
                                     modifier = Modifier.testTag("nav_teams")
                                 )
@@ -1106,6 +1119,7 @@ fun MainScreen(
                                 myMemberships = myMemberships,
                                 myTeamApplications = myTeamApplications,
                                 watchedTeamIds = watchedTeamIds,
+                                accountMembership = accountMembership,
                                 isAdmin = showAdminTab,
                                 isPlatformAdmin = isPlatformAdmin,
                                 updateManager = updateManager,
@@ -1216,6 +1230,7 @@ private fun ScreenContent(
     myMemberships: List<TeamMembership>,
     myTeamApplications: List<TeamInfo>,
     watchedTeamIds: Set<String>,
+    accountMembership: com.example.membership.AccountMembership? = null,
     isAdmin: Boolean,
     isPlatformAdmin: Boolean,
     updateManager: com.example.update.AppUpdateManager? = null,
@@ -1284,7 +1299,8 @@ private fun ScreenContent(
                 myTeamApplications = myTeamApplications,
                 watchedTeamIds = watchedTeamIds,
                 repository = repository,
-                onSelectTeam = onSelectTeam
+                onSelectTeam = onSelectTeam,
+                accountMembership = accountMembership
             )
             NavItem.MATERIALS -> activeTeam?.let { team ->
                 MaterialsScreen(

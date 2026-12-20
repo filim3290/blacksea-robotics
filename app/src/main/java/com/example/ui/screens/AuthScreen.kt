@@ -87,9 +87,15 @@ import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
 import com.example.R
+import com.example.backup.TeamBackupData
+import com.example.backup.TeamBackupManager
 import com.example.data.BlackseaRepository
+import com.example.membership.AccountMembership
+import com.example.membership.PlanEntitlements
+import com.example.membership.SubscriptionPlanId
 import com.example.model.COMPETITION_PRESETS
 import com.example.model.TEAM_ACCENT_COLORS
+import com.example.model.TeamCategory
 import com.example.model.TeamInfo
 import com.example.model.TeamLogoPreset
 import com.example.ui.components.BlackseaLogo
@@ -787,6 +793,8 @@ fun TeamCreationApplicationCard(
     connectedEmail: String,
     defaultManagerName: String,
     founderPhotoUrl: String,
+    accountMembership: AccountMembership? = null,
+    currentOwnedTeamsCount: Int = 0,
     onChangeAccountClick: (() -> Unit)? = null,
     onBackClick: () -> Unit,
     onSubmitted: () -> Unit,
@@ -796,6 +804,8 @@ fun TeamCreationApplicationCard(
     val scope = rememberCoroutineScope()
     val ext = MaterialTheme.blackseaColors
 
+    var teamCategory by rememberSaveable { mutableStateOf(TeamCategory.SCHOOL) }
+    val isPersonal = teamCategory == TeamCategory.PERSONAL
     var teamName by rememberSaveable { mutableStateOf("") }
     var shortCode by rememberSaveable { mutableStateOf("") }
     var shortCodeEdited by rememberSaveable { mutableStateOf(false) }
@@ -810,8 +820,68 @@ fun TeamCreationApplicationCard(
     var selectedColorHex by rememberSaveable { mutableStateOf(TEAM_ACCENT_COLORS.first()) }
     var managerName by rememberSaveable(defaultManagerName) { mutableStateOf(defaultManagerName) }
     var managerContact by rememberSaveable(connectedEmail) { mutableStateOf(connectedEmail) }
+    var importedBackup by remember { mutableStateOf<TeamBackupData?>(null) }
     var isSubmitting by remember { mutableStateOf(false) }
     var formError by remember { mutableStateOf<String?>(null) }
+
+    val activePlan = accountMembership?.effectiveActivePlan() ?: SubscriptionPlanId.FREE
+    val maxTeamsAllowed = when (activePlan) {
+        SubscriptionPlanId.FREE -> PlanEntitlements.FREE_MAX_TEAMS
+        SubscriptionPlanId.PLUS -> PlanEntitlements.PLUS_MAX_TEAMS
+        SubscriptionPlanId.PRO -> Int.MAX_VALUE
+    }
+    val quotaReached = currentOwnedTeamsCount >= maxTeamsAllowed
+
+    val backupPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                val input = context.contentResolver.openInputStream(uri)
+                    ?: throw IllegalStateException("Dosya açılamadı.")
+                val text = input.bufferedReader(Charsets.UTF_8).use { reader ->
+                    val maxChars = TeamBackupManager.MAX_BACKUP_BYTES
+                    val buf = CharArray(8192)
+                    val sb = StringBuilder()
+                    var total = 0
+                    while (true) {
+                        val read = reader.read(buf)
+                        if (read <= 0) break
+                        total += read
+                        if (total > maxChars) {
+                            throw IllegalArgumentException("Yedek dosyası 5 MB sınırını aşıyor.")
+                        }
+                        sb.append(buf, 0, read)
+                    }
+                    sb.toString()
+                }
+                TeamBackupManager.parseAndValidate(text).getOrThrow()
+            }.onSuccess { parsed ->
+                importedBackup = parsed
+                teamCategory = TeamCategory.normalize(parsed.team.teamCategory)
+                teamName = parsed.team.name
+                if (parsed.team.shortCode.isNotBlank()) {
+                    shortCode = parsed.team.shortCode
+                    shortCodeEdited = true
+                }
+                if (parsed.team.competition.isNotBlank()) competition = parsed.team.competition
+                if (parsed.team.schoolName.isNotBlank()) schoolName = parsed.team.schoolName
+                if (parsed.team.city.isNotBlank()) city = parsed.team.city
+                if (parsed.team.description.isNotBlank()) description = parsed.team.description
+                if (parsed.team.motto.isNotBlank()) motto = parsed.team.motto
+                if (parsed.team.logoKey.isNotBlank()) selectedLogoKey = parsed.team.logoKey
+                if (parsed.team.accentColorHex.isNotBlank()) selectedColorHex = parsed.team.accentColorHex
+                formError = null
+                Toast.makeText(
+                    context,
+                    "Yedek yüklendi: ${parsed.summaryLine()}",
+                    Toast.LENGTH_LONG
+                ).show()
+            }.onFailure { err ->
+                formError = err.message ?: "Yedek dosyası okunamadı."
+            }
+        }
+    }
 
     val logoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -871,7 +941,7 @@ fun TeamCreationApplicationCard(
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        text = "BlackSea Robotics yönetici onayından sonra ekibiniz aktif olur",
+                        text = "Ekibiniz anında oluşturulur; platform yöneticisi sonradan denetleyebilir",
                         fontSize = 11.sp,
                         color = ext.textMuted
                     )
@@ -911,6 +981,125 @@ fun TeamCreationApplicationCard(
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier.clickable(enabled = !isSubmitting) { onChangeAccountClick() }
                         )
+                    }
+                }
+            }
+
+            if (quotaReached) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = ext.dangerContainer.copy(alpha = 0.7f),
+                    border = BorderStroke(1.dp, ext.dangerText.copy(alpha = 0.35f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("team_quota_reached_banner")
+                ) {
+                    Text(
+                        text = if (maxTeamsAllowed == 1) {
+                            "Ücretsiz planda aynı anda 1 ekip oluşturabilirsiniz. Yeni bir ekip kurmak için mevcut ekibinizi kapatabilir veya üyelik planınızı yükseltebilirsiniz."
+                        } else {
+                            "Mevcut planınızda en fazla $maxTeamsAllowed ekip oluşturabilirsiniz."
+                        },
+                        fontSize = 12.sp,
+                        color = ext.dangerText,
+                        lineHeight = 17.sp,
+                        modifier = Modifier.padding(12.dp)
+                    )
+                }
+            }
+
+            // Team Category Selector (Okul Takımı vs Kişisel Takım)
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = "Ekip Türü *",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FilterChip(
+                        selected = !isPersonal,
+                        onClick = { teamCategory = TeamCategory.SCHOOL },
+                        label = { Text("Okul Takımı", fontWeight = FontWeight.Bold, fontSize = 12.sp) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = ext.accentBlueContainer,
+                            selectedLabelColor = ext.accentBlue
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("team_category_school_chip")
+                    )
+                    FilterChip(
+                        selected = isPersonal,
+                        onClick = { teamCategory = TeamCategory.PERSONAL },
+                        label = { Text("Kişisel Takım", fontWeight = FontWeight.Bold, fontSize = 12.sp) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = ext.accentBlueContainer,
+                            selectedLabelColor = ext.accentBlue
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("team_category_personal_chip")
+                    )
+                }
+            }
+
+            // Optional Backup Restore (SAF OpenDocument - zero storage permissions)
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                border = BorderStroke(1.dp, ext.cardBorder),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                        Text(
+                            text = if (importedBackup != null) "Yedek Dosyası Eklendi" else "Yedekten Geri Yükle (Opsiyonel)",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = importedBackup?.summaryLine()
+                                ?: "Daha önce aldığınız .json ekip yedeğini seçerek verilerle devam edin",
+                            fontSize = 10.5.sp,
+                            color = ext.textMuted,
+                            lineHeight = 14.sp
+                        )
+                    }
+                    if (importedBackup != null) {
+                        TextButton(
+                            onClick = { importedBackup = null },
+                            enabled = !isSubmitting,
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        ) {
+                            Text("Kaldır", color = ext.dangerText, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        }
+                    } else {
+                        OutlinedButton(
+                            onClick = {
+                                backupPickerLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                            },
+                            enabled = !isSubmitting,
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("create_team_import_backup_button")
+                        ) {
+                            Text("Dosya Seç", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        }
                     }
                 }
             }
@@ -966,68 +1155,71 @@ fun TeamCreationApplicationCard(
                 )
             }
 
-            Text(
-                text = "Yarışma / Proje Alanı *",
-                fontSize = 12.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                COMPETITION_PRESETS.forEach { preset ->
-                    FilterChip(
-                        selected = competition == preset,
-                        onClick = { competition = preset },
-                        label = { Text(preset, fontSize = 11.sp) },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = ext.accentBlueContainer,
-                            selectedLabelColor = ext.accentBlue
+            if (!isPersonal) {
+                Text(
+                    text = "Yarışma / Proje Alanı *",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    COMPETITION_PRESETS.forEach { preset ->
+                        FilterChip(
+                            selected = competition == preset,
+                            onClick = { competition = preset },
+                            label = { Text(preset, fontSize = 11.sp) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = ext.accentBlueContainer,
+                                selectedLabelColor = ext.accentBlue
+                            ),
+                            modifier = Modifier.heightIn(min = 48.dp)
                         )
+                    }
+                }
+                OutlinedTextField(
+                    value = competition,
+                    onValueChange = { competition = it },
+                    label = { Text("Yarışma / Proje / Amaç *") },
+                    placeholder = { Text("Örn: TEKNOFEST İnsansız Hava Aracı") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("create_team_competition_input")
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedTextField(
+                        value = schoolName,
+                        onValueChange = { schoolName = it },
+                        label = { Text("Okul / Kurum Adı *") },
+                        placeholder = { Text("Örn: Ünye Fen Lisesi") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .weight(1.2f)
+                            .testTag("create_team_school_input")
+                    )
+                    OutlinedTextField(
+                        value = city,
+                        onValueChange = { city = it },
+                        label = { Text("Şehir *") },
+                        placeholder = { Text("Örn: Ordu") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .weight(0.9f)
+                            .testTag("create_team_city_input")
                     )
                 }
-            }
-            OutlinedTextField(
-                value = competition,
-                onValueChange = { competition = it },
-                label = { Text("Yarışma / Proje / Amaç *") },
-                placeholder = { Text("Örn: TEKNOFEST İnsansız Hava Aracı") },
-                singleLine = true,
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("create_team_competition_input")
-            )
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                OutlinedTextField(
-                    value = schoolName,
-                    onValueChange = { schoolName = it },
-                    label = { Text("Okul / Kurum Adı *") },
-                    placeholder = { Text("Örn: Ünye Fen Lisesi") },
-                    singleLine = true,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier
-                        .weight(1.2f)
-                        .testTag("create_team_school_input")
-                )
-                OutlinedTextField(
-                    value = city,
-                    onValueChange = { city = it },
-                    label = { Text("Şehir *") },
-                    placeholder = { Text("Örn: Ordu") },
-                    singleLine = true,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier
-                        .weight(0.9f)
-                        .testTag("create_team_city_input")
-                )
             }
 
             OutlinedTextField(
@@ -1053,32 +1245,34 @@ fun TeamCreationApplicationCard(
                 modifier = Modifier.fillMaxWidth()
             )
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                OutlinedTextField(
-                    value = managerName,
-                    onValueChange = { managerName = it },
-                    label = { Text("Takım Yöneticisi Adı *") },
-                    placeholder = { Text("Ad Soyad") },
-                    singleLine = true,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("create_team_manager_name_input")
-                )
-                OutlinedTextField(
-                    value = managerContact,
-                    onValueChange = { managerContact = it },
-                    label = { Text("İletişim Bilgisi *") },
-                    placeholder = { Text("Tel veya E-posta") },
-                    singleLine = true,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("create_team_manager_contact_input")
-                )
+            if (!isPersonal) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedTextField(
+                        value = managerName,
+                        onValueChange = { managerName = it },
+                        label = { Text("Takım Yöneticisi Adı *") },
+                        placeholder = { Text("Ad Soyad") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("create_team_manager_name_input")
+                    )
+                    OutlinedTextField(
+                        value = managerContact,
+                        onValueChange = { managerContact = it },
+                        label = { Text("İletişim Bilgisi *") },
+                        placeholder = { Text("Tel veya E-posta") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("create_team_manager_contact_input")
+                    )
+                }
             }
 
             // Logo & Accent Color Customization
@@ -1271,35 +1465,42 @@ fun TeamCreationApplicationCard(
                         val res = repository.submitTeamCreationRequest(
                             name = teamName,
                             shortCode = code,
-                            competition = competition,
-                            schoolName = schoolName,
-                            city = city,
+                            competition = if (isPersonal) "" else competition,
+                            schoolName = if (isPersonal) "" else schoolName,
+                            city = if (isPersonal) "" else city,
                             description = description,
                             motto = motto,
                             logoKey = selectedLogoKey,
                             logoUrl = customLogoUrl,
                             accentColorHex = selectedColorHex,
-                            managerName = managerName,
-                            managerContact = managerContact,
+                            managerName = managerName.ifBlank { defaultManagerName.ifBlank { "Takım Kurucusu" } },
+                            managerContact = if (isPersonal) "" else managerContact,
                             founderEmail = connectedEmail,
-                            founderPhotoUrl = founderPhotoUrl
+                            founderPhotoUrl = founderPhotoUrl,
+                            teamCategory = teamCategory,
+                            backupData = importedBackup,
+                            accountMembership = accountMembership
                         )
                         isSubmitting = false
                         if (res.isSuccess) {
                             Toast.makeText(
                                 context,
-                                "Takım oluşturma başvurunuz BlackSea Robotics yöneticilerine gönderildi.",
+                                if (importedBackup != null) {
+                                    "Ekibiniz oluşturuldu ve yedek verileriniz geri yüklendi!"
+                                } else {
+                                    "Ekibiniz oluşturuldu ve hemen kullanıma açıldı!"
+                                },
                                 Toast.LENGTH_LONG
                             ).show()
                             onSubmitted()
                         } else {
                             formError = sanitizeUserErrorMessage(
-                                res.exceptionOrNull() ?: IllegalStateException("Başvuru gönderilemedi.")
+                                res.exceptionOrNull() ?: IllegalStateException("Ekip oluşturulamadı.")
                             )
                         }
                     }
                 },
-                enabled = !isSubmitting && !isUploadingLogo,
+                enabled = !isSubmitting && !isUploadingLogo && !quotaReached,
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 50.dp)
@@ -1315,7 +1516,11 @@ fun TeamCreationApplicationCard(
                 } else {
                     Icon(imageVector = Icons.Default.RocketLaunch, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text("Takım Başvurusunu Gönder", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    Text(
+                        text = if (importedBackup != null) "Ekibi Yedekten Oluştur" else "Ekibi Oluştur",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 15.sp
+                    )
                 }
             }
         }

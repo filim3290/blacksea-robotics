@@ -29,10 +29,28 @@ import com.example.model.PredefinedRoles
 import com.example.model.SharedProjectFile
 import com.example.model.SupportTicket
 import com.example.model.SupportTicketStatus
+import com.example.backup.BackupIdeaRecord
+import com.example.backup.BackupProjectRecord
+import com.example.backup.BackupRecord
+import com.example.backup.BackupRoomRecord
+import com.example.backup.BackupTaskRecord
+import com.example.backup.BackupTeamMetadata
+import com.example.backup.TeamBackupData
+import com.example.backup.TeamBackupImportReport
+import com.example.backup.TeamBackupManager
+import com.example.membership.AccountMembership
+import com.example.membership.GracePeriodEvaluator
+import com.example.membership.MembershipEntitlementService
+import com.example.membership.TeamCreationDecision
+import com.example.model.CommunityUserSummary
+import com.example.model.TEAM_GRACE_PERIOD_DAYS
 import com.example.model.TeamActivity
 import com.example.model.TeamAnnouncement
 import com.example.model.TeamAppealStatus
+import com.example.model.TeamCategory
 import com.example.model.TeamInfo
+import com.example.model.TeamInvite
+import com.example.model.TeamInviteStatus
 import com.example.model.TeamLogoPreset
 import com.example.model.TeamMembership
 import com.example.model.TeamNotification
@@ -1622,32 +1640,72 @@ class BlackseaRepository(val db: FirebaseFirestore) {
         managerName: String,
         managerContact: String,
         founderEmail: String,
-        founderPhotoUrl: String
+        founderPhotoUrl: String,
+        teamCategory: String = TeamCategory.SCHOOL,
+        backupData: TeamBackupData? = null,
+        accountMembership: AccountMembership? = null
     ): Result<String> {
+        val normalizedCategory = TeamCategory.normalize(teamCategory)
+        val isPersonal = normalizedCategory == TeamCategory.PERSONAL
         val cleanName = name.trim().take(80)
         val cleanCode = shortCode.trim().uppercase(Locale.ROOT).take(12)
         val cleanComp = competition.trim().take(100)
-        val cleanSchool = schoolName.trim().take(100)
-        val cleanCity = city.trim().take(60)
+        val cleanSchool = if (isPersonal) "" else schoolName.trim().take(100)
+        val cleanCity = if (isPersonal) city.trim().take(60) else city.trim().take(60)
         val cleanDesc = description.trim().take(500)
         val cleanMotto = motto.trim().take(120)
         val cleanLogoUrl = logoUrl.trim()
-        val cleanMgrName = managerName.trim().take(80)
+        val cleanMgrName = managerName.trim().ifBlank { "Takım Kurucusu" }.take(80)
         val cleanMgrContact = managerContact.trim().take(120)
 
         if (cleanName.length < 2) return Result.failure(IllegalArgumentException("Takım adı en az 2 karakter olmalıdır."))
         if (cleanCode.length < 2) return Result.failure(IllegalArgumentException("Takım kısa kodu en az 2 karakter olmalıdır."))
-        if (cleanComp.length < 2) return Result.failure(IllegalArgumentException("Yarışma/proje alanı boş bırakılamaz."))
-        if (cleanSchool.length < 2) return Result.failure(IllegalArgumentException("Okul/kurum adı en az 2 karakter olmalıdır."))
-        if (cleanCity.length < 2) return Result.failure(IllegalArgumentException("Şehir bilgisi en az 2 karakter olmalıdır."))
         if (cleanDesc.length < 5) return Result.failure(IllegalArgumentException("Takım açıklaması en az 5 karakter olmalıdır."))
-        if (cleanMgrName.length < 2) return Result.failure(IllegalArgumentException("Takım yöneticisi adı en az 2 karakter olmalıdır."))
-        if (cleanMgrContact.length < 3) return Result.failure(IllegalArgumentException("Yönetici iletişim bilgisi giriniz."))
+        if (!isPersonal) {
+            if (cleanComp.length < 2) return Result.failure(IllegalArgumentException("Yarışma/proje alanı boş bırakılamaz."))
+            if (cleanSchool.length < 2) return Result.failure(IllegalArgumentException("Okul/kurum adı en az 2 karakter olmalıdır."))
+            if (cleanCity.length < 2) return Result.failure(IllegalArgumentException("Şehir bilgisi en az 2 karakter olmalıdır."))
+            if (cleanMgrName.length < 2) return Result.failure(IllegalArgumentException("Takım yöneticisi adı en az 2 karakter olmalıdır."))
+            if (cleanMgrContact.length < 3) return Result.failure(IllegalArgumentException("Yönetici iletişim bilgisi giriniz."))
+        }
 
         val uid = try {
             requireUserId()
         } catch (e: Exception) {
             return Result.failure(e)
+        }
+
+        // Enforce Free (1 active team) / Plus (3) / Pro (unlimited) creation quota
+        val ownedSnap = try {
+            db.collection("teams")
+                .whereEqualTo("founderId", uid)
+                .get()
+                .await()
+        } catch (e: Exception) {
+            logDebugWarn("Repository", "Owned team quota check fallback skipped", e)
+            null
+        }
+        if (ownedSnap != null) {
+            val activeOwnedCount = ownedSnap.toObjects(TeamInfo::class.java)
+                .count { it.countsTowardCreationQuota() }
+            val resolvedMembership = accountMembership ?: try {
+                val memDoc = db.collection("account_memberships").document(uid).get().await()
+                memDoc.toObject(AccountMembership::class.java)
+            } catch (_: Exception) {
+                AccountMembership.freeFor(uid)
+            }
+            val decision = MembershipEntitlementService().evaluateOwnedTeamCreationLimit(
+                membership = resolvedMembership,
+                currentOwnedTeamsCount = activeOwnedCount
+            )
+            if (decision is TeamCreationDecision.DeniedLimitReached) {
+                val limitMsg = if (decision.maxTeams == 1) {
+                    "Ücretsiz planda aynı anda en fazla 1 ekip oluşturabilirsiniz. Yeni ekip kurmak için mevcut ekibinizi kapatabilir veya ileride üyeliğinizi yükseltebilirsiniz."
+                } else {
+                    "Mevcut planınızda en fazla ${decision.maxTeams} ekip oluşturabilirsiniz."
+                }
+                return Result.failure(IllegalStateException(limitMsg))
+            }
         }
 
         val slug = cleanName.lowercase(Locale.ROOT)
@@ -1666,43 +1724,101 @@ class BlackseaRepository(val db: FirebaseFirestore) {
                 photoUrl = founderPhotoUrl
             )
 
+            // Instant activation: no blocking admin approval gate; platform admin still audits & moderates.
             val payload = mapOf(
                 "name" to cleanName,
                 "shortCode" to cleanCode,
+                "teamCategory" to normalizedCategory,
                 "competition" to cleanComp,
                 "schoolName" to cleanSchool,
                 "city" to cleanCity,
                 "description" to cleanDesc,
                 "motto" to cleanMotto,
-                "logoKey" to logoKey.ifBlank { TeamLogoPreset.SHIELD.key },
+                "logoKey" to logoKey.ifBlank {
+                    if (isPersonal) TeamLogoPreset.ROCKET.key else TeamLogoPreset.SHIELD.key
+                },
                 "logoUrl" to cleanLogoUrl,
                 "accentColorHex" to accentColorHex.ifBlank { "#0284C7" },
                 "managerName" to cleanMgrName,
                 "managerContact" to cleanMgrContact,
                 "founderId" to uid,
                 "founderEmail" to founderEmail,
-                "status" to TeamStatus.PENDING,
+                "status" to TeamStatus.APPROVED,
                 "isMainTeam" to false,
                 "memberCount" to 1L,
                 "rejectionReason" to "",
                 "reviewedBy" to "",
+                "gracePeriodEndsAtMs" to 0L,
+                "graceReason" to "",
+                "closedReason" to "",
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
             db.collection("teams").document(teamId).set(payload).await()
 
-            createNotification(
-                recipientUserId = "platform_admins",
-                title = "Yeni Takım Başvurusu: $cleanName",
-                message = "$cleanSchool ($cleanCity) • $cleanComp için oluşturulan başvuru incelemenizi bekliyor.",
-                type = "team_application_pending",
-                targetId = teamId,
-                targetRoomId = teamId,
-                senderName = cleanMgrName,
-                senderId = uid,
-                teamId = "platform_admin",
-                teamName = "BlackSea Robotics Platform"
-            )
+            // Immediately create founder's active manager membership so they pass Firestore rules for rooms & backup restore.
+            val founderMembershipId = "${teamId}_$uid"
+            db.collection("team_memberships").document(founderMembershipId).set(
+                mapOf(
+                    "teamId" to teamId,
+                    "userId" to uid,
+                    "userName" to cleanMgrName,
+                    "userEmail" to founderEmail,
+                    "userPhotoUrl" to founderPhotoUrl,
+                    "subTeam" to TeamType.MANAGEMENT.displayName,
+                    "role" to "Takım Kaptanı",
+                    "roles" to listOf("Takım Kaptanı"),
+                    "status" to UserStatus.ACTIVE.value,
+                    "isTeamAdmin" to true,
+                    "joinNote" to "Ekip kurucusu",
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                ),
+                SetOptions.merge()
+            ).await()
+
+            ensureDefaultRoomsExist(teamId)
+
+            if (backupData != null) {
+                importTeamBackupIntoTeam(
+                    teamId = teamId,
+                    backupData = backupData,
+                    actorUserId = uid,
+                    actorName = cleanMgrName
+                )
+            }
+
+            try {
+                db.collection("users").document(uid).update(
+                    mapOf(
+                        "activeTeamId" to teamId,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            } catch (e: Exception) {
+                logDebugWarn("Repository", "activeTeamId update skipped after team creation", e)
+            }
+
+            // Audit alert for platform admin oversight (non-blocking).
+            try {
+                val categoryText = TeamCategory.displayName(normalizedCategory)
+                val locationText = listOf(cleanSchool, cleanCity).filter { it.isNotBlank() }.joinToString(" - ")
+                val detailText = listOf(categoryText, locationText, cleanComp).filter { it.isNotBlank() }.joinToString(" • ")
+                createNotification(
+                    recipientUserId = "platform_admins",
+                    title = "Yeni Ekip Oluşturuldu: $cleanName",
+                    message = "$detailText ekibi aktif edildi. Denetlemek için Takımlar sekmesini kullanabilirsiniz.",
+                    type = "team_created_audit",
+                    targetId = teamId,
+                    targetRoomId = teamId,
+                    senderName = cleanMgrName,
+                    senderId = uid,
+                    teamId = "platform_admin",
+                    teamName = "BlackSea Robotics Platform"
+                )
+            } catch (e: Exception) {
+                logDebugWarn("Repository", "Admin audit notification skipped", e)
+            }
             Result.success(teamId)
         } catch (ce: CancellationException) {
             throw ce
@@ -3058,6 +3174,15 @@ class BlackseaRepository(val db: FirebaseFirestore) {
                 deleteCollectionRefs(watchersSnap.documents.map { it.reference })
             } catch (e: Exception) {
                 logDebugWarn("Repository", "Watcher cleanup skipped during team delete", e)
+            }
+            try {
+                val invitesSnap = db.collection("team_invites")
+                    .whereEqualTo("teamId", cleanTeamId)
+                    .get()
+                    .await()
+                deleteCollectionRefs(invitesSnap.documents.map { it.reference })
+            } catch (e: Exception) {
+                logDebugWarn("Repository", "Invite cleanup skipped during team delete", e)
             }
 
             // 5. Delete other members' team_memberships while caller still has isTeamManager(cleanTeamId)
@@ -5338,6 +5463,484 @@ class BlackseaRepository(val db: FirebaseFirestore) {
             throw ce
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.UPDATE, "ugc_reports/$cleanId")
+            Result.failure(e)
+        }
+    }
+
+    // --- TOPLULUK: PUBLIC USER DIRECTORY & TEAM INVITES ---
+
+    /**
+     * Streams a privacy-safe projection of registered platform users for Topluluk > Kullanıcılar.
+     * Deliberately strips emails, tokens, blocked lists, and internal flags.
+     */
+    fun observePublicCommunityUsers(): Flow<List<CommunityUserSummary>> {
+        return db.collection("users")
+            .snapshots()
+            .map { snap ->
+                snap.toObjects(UserProfile::class.java)
+                    .mapNotNull { CommunityUserSummary.fromProfile(it) }
+                    .sortedWith(
+                        compareBy<CommunityUserSummary> { it.username.isBlank() }
+                            .thenBy { it.displayName.lowercase(Locale.ROOT) }
+                    )
+            }
+            .catch { error ->
+                handleFirestoreError(error, OperationType.LIST, "users")
+                emit(emptyList())
+            }
+    }
+
+    fun observeMyIncomingTeamInvites(userId: String): Flow<List<TeamInvite>> {
+        val cleanUid = userId.trim()
+        if (cleanUid.isBlank()) return flowOf(emptyList())
+        return db.collection("team_invites")
+            .whereEqualTo("invitedUserId", cleanUid)
+            .snapshots()
+            .map { snap ->
+                snap.toObjects(TeamInvite::class.java)
+                    .filter { it.isPending() }
+                    .sortedByDescending { it.createdAt?.toDate()?.time ?: 0L }
+            }
+            .catch { error ->
+                handleFirestoreError(error, OperationType.LIST, "team_invites?invitedUserId=$cleanUid")
+                emit(emptyList())
+            }
+    }
+
+    fun observeTeamOutgoingInvites(teamId: String): Flow<List<TeamInvite>> {
+        val cleanTeamId = teamId.trim()
+        if (cleanTeamId.isBlank()) return flowOf(emptyList())
+        return db.collection("team_invites")
+            .whereEqualTo("teamId", cleanTeamId)
+            .snapshots()
+            .map { snap ->
+                snap.toObjects(TeamInvite::class.java)
+                    .sortedByDescending { it.createdAt?.toDate()?.time ?: 0L }
+            }
+            .catch { error ->
+                handleFirestoreError(error, OperationType.LIST, "team_invites?teamId=$cleanTeamId")
+                emit(emptyList())
+            }
+    }
+
+    suspend fun sendTeamInvite(
+        team: TeamInfo,
+        targetUser: CommunityUserSummary,
+        inviterName: String,
+        message: String = ""
+    ): Result<Unit> {
+        val inviterUid = try {
+            requireUserId()
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
+        val cleanTargetUid = targetUser.userId.trim()
+        if (cleanTargetUid.isBlank() || cleanTargetUid == inviterUid) {
+            return Result.failure(IllegalArgumentException("Kendinize davet gönderemezsiniz."))
+        }
+        val inviteId = "${team.id}_$cleanTargetUid"
+        val cleanMessage = message.trim().take(300)
+        return try {
+            val payload = mapOf(
+                "teamId" to team.id,
+                "teamName" to team.name.take(80),
+                "teamShortCode" to team.shortCode.take(12),
+                "teamCategory" to TeamCategory.normalize(team.teamCategory),
+                "teamAccentColorHex" to team.accentColorHex.ifBlank { "#0284C7" },
+                "invitedUserId" to cleanTargetUid,
+                "invitedUsername" to targetUser.username.take(60),
+                "invitedByUserId" to inviterUid,
+                "invitedByName" to inviterName.trim().ifBlank { "Takım Yetkilisi" }.take(100),
+                "status" to TeamInviteStatus.PENDING,
+                "message" to cleanMessage,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            db.collection("team_invites").document(inviteId).set(payload).await()
+            try {
+                createNotification(
+                    recipientUserId = cleanTargetUid,
+                    title = "Takım Daveti: ${team.name}",
+                    message = "$inviterName sizi ${team.name} ekibine katılmaya davet etti.",
+                    type = "team_invite_received",
+                    targetId = inviteId,
+                    targetRoomId = team.id,
+                    senderName = inviterName,
+                    senderId = inviterUid,
+                    teamId = team.id,
+                    teamName = team.name
+                )
+            } catch (_: Exception) {
+            }
+            Result.success(Unit)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, "team_invites/$inviteId")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun respondToTeamInvite(
+        invite: TeamInvite,
+        accept: Boolean,
+        userProfile: UserProfile?
+    ): Result<Unit> {
+        val uid = try {
+            requireUserId()
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
+        val inviteId = invite.id.ifBlank { "${invite.teamId}_$uid" }
+        return try {
+            if (accept) {
+                val membershipId = "${invite.teamId}_$uid"
+                val displayName = userProfile?.getFullName()?.ifBlank { "Takım Üyesi" }
+                    ?: auth.currentUser?.displayName
+                    ?: "Takım Üyesi"
+                val email = userProfile?.email ?: auth.currentUser?.email.orEmpty()
+                val photoUrl = userProfile?.photoUrl ?: auth.currentUser?.photoUrl?.toString().orEmpty()
+                db.collection("team_memberships").document(membershipId).set(
+                    mapOf(
+                        "teamId" to invite.teamId,
+                        "userId" to uid,
+                        "userName" to displayName.take(120),
+                        "userEmail" to email.take(150),
+                        "userPhotoUrl" to photoUrl.take(500),
+                        "subTeam" to TeamType.GENERAL.displayName,
+                        "role" to "Takım Üyesi",
+                        "roles" to listOf("Takım Üyesi"),
+                        "status" to UserStatus.ACTIVE.value,
+                        "isTeamAdmin" to false,
+                        "joinNote" to "Topluluk daveti ile katıldı",
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    ),
+                    SetOptions.merge()
+                ).await()
+            }
+            db.collection("team_invites").document(inviteId).update(
+                mapOf(
+                    "status" to if (accept) TeamInviteStatus.ACCEPTED else TeamInviteStatus.REJECTED,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            if (accept) {
+                syncTeamMemberCount(invite.teamId)
+            }
+            Result.success(Unit)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, "team_invites/$inviteId")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun cancelTeamInvite(inviteId: String): Result<Unit> {
+        val cleanId = inviteId.trim()
+        if (cleanId.isBlank()) return Result.failure(IllegalArgumentException("Davet kaydı bulunamadı."))
+        return try {
+            db.collection("team_invites").document(cleanId).update(
+                mapOf(
+                    "status" to TeamInviteStatus.CANCELLED,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, "team_invites/$cleanId")
+            Result.failure(e)
+        }
+    }
+
+    // --- 15-DAY GRACE PERIOD SYNC ---
+
+    suspend fun syncOwnedTeamGracePeriods(
+        ownedTeams: List<TeamInfo>,
+        membership: AccountMembership?
+    ): Result<Unit> = try {
+        val nowMs = System.currentTimeMillis()
+        val states = GracePeriodEvaluator.evaluate(ownedTeams, membership, nowMs)
+        states.forEach { st ->
+            val teamRef = db.collection("teams").document(st.teamId)
+            when {
+                st.shouldStartGrace -> {
+                    teamRef.update(
+                        mapOf(
+                            "gracePeriodEndsAtMs" to st.graceEndsAtMs,
+                            "graceReason" to "Üyelik süresi sona erdi. ${TEAM_GRACE_PERIOD_DAYS} gün içinde verilerinizi yedekleyebilir veya üyeliğinizi yenileyebilirsiniz.",
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                }
+                st.isGraceExpired -> {
+                    val teamObj = ownedTeams.firstOrNull { it.id == st.teamId }
+                    if (teamObj != null && teamObj.isApproved()) {
+                        teamRef.update(
+                            mapOf(
+                                "status" to TeamStatus.SUSPENDED,
+                                "closedReason" to "grace_expired",
+                                "moderationReason" to "15 günlük ek süre sona erdiği için ekip kapatıldı. Verilerinizi yedek dosyasından yeni ekibinize aktarabilirsiniz.",
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        ).await()
+                    }
+                }
+            }
+        }
+        Result.success(Unit)
+    } catch (ce: CancellationException) {
+        throw ce
+    } catch (e: Exception) {
+        logDebugWarn("Repository", "Grace period sync skipped", e)
+        Result.failure(e)
+    }
+
+    // --- PORTABLE TEAM BACKUP EXPORT / IMPORT ---
+
+    suspend fun exportTeamBackup(teamId: String): Result<TeamBackupData> {
+        val cleanTeamId = teamId.trim()
+        if (cleanTeamId.isBlank()) return Result.failure(IllegalArgumentException("Geçersiz takım kimliği."))
+        return try {
+            val teamRef = db.collection("teams").document(cleanTeamId)
+            val teamSnap = teamRef.get().await()
+            val team = teamSnap.toObject(TeamInfo::class.java)
+                ?: return Result.failure(IllegalStateException("Takım bilgisi bulunamadı."))
+
+            val roomsSnap = teamRef.collection("rooms").get().await()
+            val rooms = roomsSnap.documents.take(TeamBackupManager.MAX_COLLECTION_ITEMS).map { doc ->
+                val msgs = try {
+                    doc.reference.collection("messages").limit(TeamBackupManager.MAX_NESTED_ITEMS.toLong()).get().await()
+                        .documents.map { m -> BackupRecord(m.id, m.data.orEmpty()) }
+                } catch (_: Exception) {
+                    emptyList()
+                }
+                BackupRoomRecord(id = doc.id, fields = doc.data.orEmpty(), messages = msgs)
+            }
+
+            val ideasSnap = teamRef.collection("ideas").get().await()
+            val ideas = ideasSnap.documents.take(TeamBackupManager.MAX_COLLECTION_ITEMS).map { doc ->
+                val comments = try {
+                    doc.reference.collection("comments").limit(TeamBackupManager.MAX_NESTED_ITEMS.toLong()).get().await()
+                        .documents.map { c -> BackupRecord(c.id, c.data.orEmpty()) }
+                } catch (_: Exception) {
+                    emptyList()
+                }
+                BackupIdeaRecord(id = doc.id, fields = doc.data.orEmpty(), comments = comments)
+            }
+
+            val tasksSnap = teamRef.collection("tasks").get().await()
+            val tasks = tasksSnap.documents.take(TeamBackupManager.MAX_COLLECTION_ITEMS).map { doc ->
+                val comments = try {
+                    doc.reference.collection("comments").limit(TeamBackupManager.MAX_NESTED_ITEMS.toLong()).get().await()
+                        .documents.map { c -> BackupRecord(c.id, c.data.orEmpty()) }
+                } catch (_: Exception) {
+                    emptyList()
+                }
+                BackupTaskRecord(id = doc.id, fields = doc.data.orEmpty(), comments = comments)
+            }
+
+            val projectsSnap = teamRef.collection("projects").get().await()
+            val projects = projectsSnap.documents.take(TeamBackupManager.MAX_COLLECTION_ITEMS).map { doc ->
+                val testLogs = try {
+                    doc.reference.collection("test_logs").limit(TeamBackupManager.MAX_NESTED_ITEMS.toLong()).get().await()
+                        .documents.map { l -> BackupRecord(l.id, l.data.orEmpty()) }
+                } catch (_: Exception) {
+                    emptyList()
+                }
+                val activity = try {
+                    doc.reference.collection("activity").limit(TeamBackupManager.MAX_NESTED_ITEMS.toLong()).get().await()
+                        .documents.map { a -> BackupRecord(a.id, a.data.orEmpty()) }
+                } catch (_: Exception) {
+                    emptyList()
+                }
+                BackupProjectRecord(id = doc.id, fields = doc.data.orEmpty(), testLogs = testLogs, activity = activity)
+            }
+
+            suspend fun fetchSimple(subCol: String): List<BackupRecord> = try {
+                teamRef.collection(subCol).limit(TeamBackupManager.MAX_COLLECTION_ITEMS.toLong()).get().await()
+                    .documents.map { d -> BackupRecord(d.id, d.data.orEmpty()) }
+            } catch (_: Exception) {
+                emptyList()
+            }
+
+            Result.success(
+                TeamBackupData(
+                    team = BackupTeamMetadata(
+                        name = team.name,
+                        shortCode = team.shortCode,
+                        teamCategory = TeamCategory.normalize(team.teamCategory),
+                        competition = team.competition,
+                        schoolName = team.schoolName,
+                        city = team.city,
+                        description = team.description,
+                        motto = team.motto,
+                        logoKey = team.logoKey,
+                        accentColorHex = team.accentColorHex
+                    ),
+                    rooms = rooms,
+                    ideas = ideas,
+                    announcements = fetchSimple("announcements"),
+                    tasks = tasks,
+                    projects = projects,
+                    calendarEvents = fetchSimple("calendar_events"),
+                    competitions = fetchSimple("competitions"),
+                    inventory = fetchSimple("inventory"),
+                    inventoryLogs = fetchSimple("inventory_logs"),
+                    filesMetadata = fetchSimple("files")
+                )
+            )
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.GET, "teams/$cleanTeamId")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun importTeamBackupIntoTeam(
+        teamId: String,
+        backupData: TeamBackupData,
+        actorUserId: String,
+        actorName: String
+    ): Result<TeamBackupImportReport> {
+        val teamRef = db.collection("teams").document(teamId)
+        var restored = 0
+        var skipped = 0
+        return try {
+            suspend fun writeDoc(
+                ref: com.google.firebase.firestore.DocumentReference,
+                fields: Map<String, Any?>,
+                authorIdKey: String? = null,
+                authorNameKey: String? = null
+            ) {
+                try {
+                    val sanitized = TeamBackupManager.sanitizeFieldsForTargetTeam(
+                        fields = fields,
+                        targetTeamId = teamId,
+                        actorUserId = actorUserId,
+                        actorName = actorName,
+                        authorIdKey = authorIdKey,
+                        authorNameKey = authorNameKey
+                    ).toMutableMap()
+                    sanitized["createdAt"] = FieldValue.serverTimestamp()
+                    sanitized["updatedAt"] = FieldValue.serverTimestamp()
+                    ref.set(sanitized, SetOptions.merge()).await()
+                    restored++
+                } catch (_: Exception) {
+                    skipped++
+                }
+            }
+
+            backupData.rooms.forEach { room ->
+                val roomRef = teamRef.collection("rooms").document(TeamBackupManager.sanitizeDocId(room.id, "room"))
+                writeDoc(roomRef, room.fields)
+                room.messages.forEach { msg ->
+                    writeDoc(
+                        roomRef.collection("messages").document(TeamBackupManager.sanitizeDocId(msg.id, "msg")),
+                        msg.fields,
+                        authorIdKey = "senderId",
+                        authorNameKey = "senderName"
+                    )
+                }
+            }
+            backupData.ideas.forEach { idea ->
+                val ideaRef = teamRef.collection("ideas").document(TeamBackupManager.sanitizeDocId(idea.id, "idea"))
+                writeDoc(ideaRef, idea.fields, authorIdKey = "authorId", authorNameKey = "authorName")
+                idea.comments.forEach { c ->
+                    writeDoc(
+                        ideaRef.collection("comments").document(TeamBackupManager.sanitizeDocId(c.id, "cmt")),
+                        c.fields,
+                        authorIdKey = "authorId",
+                        authorNameKey = "authorName"
+                    )
+                }
+            }
+            backupData.announcements.forEach { rec ->
+                writeDoc(
+                    teamRef.collection("announcements").document(TeamBackupManager.sanitizeDocId(rec.id, "ann")),
+                    rec.fields,
+                    authorIdKey = "authorId",
+                    authorNameKey = "authorName"
+                )
+            }
+            backupData.tasks.forEach { task ->
+                val taskRef = teamRef.collection("tasks").document(TeamBackupManager.sanitizeDocId(task.id, "task"))
+                writeDoc(taskRef, task.fields, authorIdKey = "createdById", authorNameKey = "createdByName")
+                task.comments.forEach { c ->
+                    writeDoc(
+                        taskRef.collection("comments").document(TeamBackupManager.sanitizeDocId(c.id, "cmt")),
+                        c.fields,
+                        authorIdKey = "authorId",
+                        authorNameKey = "authorName"
+                    )
+                }
+            }
+            backupData.projects.forEach { proj ->
+                val projRef = teamRef.collection("projects").document(TeamBackupManager.sanitizeDocId(proj.id, "proj"))
+                writeDoc(projRef, proj.fields, authorIdKey = "createdById", authorNameKey = "createdByName")
+                proj.testLogs.forEach { l ->
+                    writeDoc(
+                        projRef.collection("test_logs").document(TeamBackupManager.sanitizeDocId(l.id, "log")),
+                        l.fields,
+                        authorIdKey = "authorId",
+                        authorNameKey = "authorName"
+                    )
+                }
+                proj.activity.forEach { a ->
+                    writeDoc(
+                        projRef.collection("activity").document(TeamBackupManager.sanitizeDocId(a.id, "act")),
+                        a.fields
+                    )
+                }
+            }
+            backupData.calendarEvents.forEach { rec ->
+                writeDoc(
+                    teamRef.collection("calendar_events").document(TeamBackupManager.sanitizeDocId(rec.id, "evt")),
+                    rec.fields,
+                    authorIdKey = "createdById",
+                    authorNameKey = "createdByName"
+                )
+            }
+            backupData.competitions.forEach { rec ->
+                writeDoc(
+                    teamRef.collection("competitions").document(TeamBackupManager.sanitizeDocId(rec.id, "cmp")),
+                    rec.fields,
+                    authorIdKey = "createdById",
+                    authorNameKey = "createdByName"
+                )
+            }
+            backupData.inventory.forEach { rec ->
+                writeDoc(
+                    teamRef.collection("inventory").document(TeamBackupManager.sanitizeDocId(rec.id, "inv")),
+                    rec.fields,
+                    authorIdKey = "createdById",
+                    authorNameKey = "createdByName"
+                )
+            }
+            backupData.inventoryLogs.forEach { rec ->
+                writeDoc(
+                    teamRef.collection("inventory_logs").document(TeamBackupManager.sanitizeDocId(rec.id, "invlog")),
+                    rec.fields,
+                    authorIdKey = "actorId",
+                    authorNameKey = "actorName"
+                )
+            }
+            backupData.filesMetadata.forEach { rec ->
+                writeDoc(
+                    teamRef.collection("files").document(TeamBackupManager.sanitizeDocId(rec.id, "file")),
+                    rec.fields,
+                    authorIdKey = "uploadedById",
+                    authorNameKey = "uploadedByName"
+                )
+            }
+            Result.success(TeamBackupImportReport(restoredCount = restored, skippedCount = skipped))
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
             Result.failure(e)
         }
     }

@@ -137,12 +137,13 @@ data class PlanEntitlements(
     val existingTeamFeaturesIncluded: Boolean = true
 ) {
     companion object {
+        const val FREE_MAX_TEAMS = 1
         const val PLUS_MAX_TEAMS = 3
 
         val FREE = PlanEntitlements(
             planId = SubscriptionPlanId.FREE,
             adsFree = false,
-            teamCreationLimit = TeamCreationLimit.ExistingFreeRights,
+            teamCreationLimit = TeamCreationLimit.MaxTeams(FREE_MAX_TEAMS),
             multipleGoogleAccounts = false,
             accountSwitching = false,
             crossTeamCollaboration = false,
@@ -321,8 +322,8 @@ object MembershipPlanCatalog {
             proValue = "✓"
         ),
         MembershipComparisonRow(
-            featureLabel = "Ek ekip oluşturma",
-            freeValue = "Mevcut haklar",
+            featureLabel = "Ekip oluşturma hakkı",
+            freeValue = "${PlanEntitlements.FREE_MAX_TEAMS} ekip",
             plusValue = "En fazla ${PlanEntitlements.PLUS_MAX_TEAMS} ekip",
             proValue = "Sınırsız"
         ),

@@ -146,18 +146,23 @@ service cloud.firestore {
     }
 
     function isValidTeamDoc(d) {
+      let isPersonal = d.get('teamCategory', 'school') == 'personal';
       return isStrLen(d.name, 2, 80) &&
         isStrLen(d.shortCode, 2, 12) &&
-        isStrLen(d.competition, 2, 100) &&
-        isStrLen(d.schoolName, 2, 100) &&
-        isStrLen(d.city, 2, 60) &&
+        (isPersonal ? isOptStr(d, 'competition', 100) : isStrLen(d.competition, 2, 100)) &&
+        (isPersonal ? isOptStr(d, 'schoolName', 100) : isStrLen(d.schoolName, 2, 100)) &&
+        (isPersonal ? isOptStr(d, 'city', 60) : isStrLen(d.city, 2, 60)) &&
         isStrLen(d.description, 5, 500) &&
         isStrLen(d.managerName, 2, 80) &&
-        isStrLen(d.managerContact, 3, 120) &&
+        (isPersonal ? isOptStr(d, 'managerContact', 120) : isStrLen(d.managerContact, 3, 120)) &&
         isStrLen(d.founderId, 1, 128) &&
         d.founderEmail is string && d.founderEmail.size() <= 150 &&
         d.status in ['pending', 'approved', 'suspended', 'under_review', 'rejected'] &&
         d.isMainTeam is bool &&
+        (!('teamCategory' in d) || d.teamCategory in ['school', 'personal']) &&
+        isOptIntMin(d, 'gracePeriodEndsAtMs', 0) &&
+        isOptStr(d, 'graceReason', 300) &&
+        isOptStr(d, 'closedReason', 300) &&
         isOptStr(d, 'motto', 120) &&
         isOptStr(d, 'logoKey', 40) &&
         isOptStr(d, 'logoUrl', 180000) &&
@@ -176,14 +181,16 @@ service cloud.firestore {
     }
 
     function isValidTeamProfilePatch(d) {
+      let isPersonal = d.get('teamCategory', 'school') == 'personal';
       return isStrLen(d.name, 2, 80) &&
         isStrLen(d.shortCode, 2, 12) &&
-        isStrLen(d.competition, 2, 100) &&
-        isStrLen(d.schoolName, 2, 100) &&
-        isStrLen(d.city, 2, 60) &&
+        (isPersonal ? isOptStr(d, 'competition', 100) : isStrLen(d.competition, 2, 100)) &&
+        (isPersonal ? isOptStr(d, 'schoolName', 100) : isStrLen(d.schoolName, 2, 100)) &&
+        (isPersonal ? isOptStr(d, 'city', 60) : isStrLen(d.city, 2, 60)) &&
         isStrLen(d.description, 5, 500) &&
         isStrLen(d.managerName, 2, 80) &&
-        isStrLen(d.managerContact, 3, 120) &&
+        (isPersonal ? isOptStr(d, 'managerContact', 120) : isStrLen(d.managerContact, 3, 120)) &&
+        (!('teamCategory' in d) || d.teamCategory in ['school', 'personal']) &&
         isOptStr(d, 'motto', 120) &&
         isOptStr(d, 'logoKey', 40) &&
         isOptStr(d, 'logoUrl', 180000) &&
@@ -299,7 +306,29 @@ service cloud.firestore {
               isOptStr(d, 'appealByName', 120) &&
               isOptTs(d, 'appealSubmittedAt') &&
               isOptTs(d, 'updatedAt') &&
-              isTeamManager(teamId));
+              isTeamManager(teamId)) ||
+             (teamId != 'blacksea_robotics' &&
+              r.founderId == request.auth.uid &&
+              d.founderId == r.founderId &&
+              d.isMainTeam == r.isMainTeam &&
+              d.createdAt == r.createdAt &&
+              changed.hasOnly(['gracePeriodEndsAtMs', 'graceReason', 'updatedAt']) &&
+              r.get('gracePeriodEndsAtMs', 0) == 0 &&
+              d.gracePeriodEndsAtMs is int && d.gracePeriodEndsAtMs > request.time.toMillis() &&
+              isOptStr(d, 'graceReason', 300) &&
+              isOptTs(d, 'updatedAt')) ||
+             (teamId != 'blacksea_robotics' &&
+              r.founderId == request.auth.uid &&
+              d.founderId == r.founderId &&
+              d.isMainTeam == r.isMainTeam &&
+              d.createdAt == r.createdAt &&
+              r.get('gracePeriodEndsAtMs', 0) > 0 &&
+              request.time.toMillis() >= r.get('gracePeriodEndsAtMs', 0) &&
+              changed.hasOnly(['status', 'closedReason', 'moderationReason', 'updatedAt']) &&
+              d.status == 'suspended' &&
+              d.closedReason == 'grace_expired' &&
+              isOptStr(d, 'moderationReason', 500) &&
+              isOptTs(d, 'updatedAt'));
     }
 
     function isValidMembershipDoc(data) {
@@ -415,7 +444,7 @@ service cloud.firestore {
       allow create: if isAuthenticated() && isValidId(teamId) && isValidTeamDoc(request.resource.data) && (
         (teamId != 'blacksea_robotics' &&
          request.resource.data.founderId == request.auth.uid &&
-         request.resource.data.status == 'pending' &&
+         request.resource.data.status in ['approved', 'pending'] &&
          request.resource.data.isMainTeam == false) ||
         (teamId == 'blacksea_robotics' &&
          request.resource.data.isMainTeam == true &&
@@ -696,6 +725,23 @@ service cloud.firestore {
                userDataIsActive(getUserData()) &&
                userDataIsManager(getUserData()) &&
                request.resource.data.role == getUserData().get('role', '')))))) ||
+          (request.resource.data.userId == request.auth.uid &&
+           request.resource.data.teamId != 'blacksea_robotics' &&
+           exists(/databases/$(database)/documents/teams/$(request.resource.data.teamId)) &&
+           get(/databases/$(database)/documents/teams/$(request.resource.data.teamId)).data.founderId == request.auth.uid &&
+           request.resource.data.status == 'active' &&
+           request.resource.data.isTeamAdmin == true &&
+           request.resource.data.role in ['Takım Kaptanı', 'Okul Yöneticisi', 'Yetkili Öğretmen'] &&
+           !('Yönetici' in request.resource.data.roles)) ||
+          (request.resource.data.userId == request.auth.uid &&
+           request.resource.data.status == 'active' &&
+           request.resource.data.isTeamAdmin == false &&
+           !(request.resource.data.role in ['Yönetici', 'Okul Yöneticisi', 'Takım Kaptanı', 'Yetkili Öğretmen']) &&
+           teamIsApproved(request.resource.data.teamId) &&
+           exists(/databases/$(database)/documents/team_invites/$(membershipId)) &&
+           get(/databases/$(database)/documents/team_invites/$(membershipId)).data.status == 'pending' &&
+           get(/databases/$(database)/documents/team_invites/$(membershipId)).data.invitedUserId == request.auth.uid &&
+           get(/databases/$(database)/documents/team_invites/$(membershipId)).data.teamId == request.resource.data.teamId) ||
           isPlatformAdmin() ||
           (isTeamManager(request.resource.data.teamId) &&
            request.resource.data.role != 'Yönetici' &&
@@ -1058,6 +1104,58 @@ service cloud.firestore {
     // --- FUTURE SERVER-VERIFIED BILLING HISTORY (NO CARD DATA, DEFAULT DENY) ---
     match /billing_history/{recordId} {
       allow read, write: if false;
+    }
+
+    // --- TEAM INVITES (SENT FROM TOPLULUK > KULLANICILAR BY TEAM MANAGERS) ---
+    match /team_invites/{inviteId} {
+      allow get: if isAuthenticated() && isValidId(inviteId) && (
+        resource == null ||
+        resource.data.invitedUserId == request.auth.uid ||
+        isTeamManager(resource.data.teamId) ||
+        isPlatformAdmin()
+      );
+      allow list: if isAuthenticated() && (
+        resource.data.invitedUserId == request.auth.uid ||
+        isTeamManager(resource.data.teamId) ||
+        isPlatformAdmin()
+      );
+      allow create: if isAuthenticated() &&
+        isValidId(inviteId) &&
+        isValidId(request.resource.data.teamId) &&
+        isStrLen(request.resource.data.invitedUserId, 1, 128) &&
+        inviteId == (request.resource.data.teamId + '_' + request.resource.data.invitedUserId) &&
+        isTeamManager(request.resource.data.teamId) &&
+        teamIsApproved(request.resource.data.teamId) &&
+        request.resource.data.invitedByUserId == request.auth.uid &&
+        request.resource.data.status == 'pending' &&
+        isStrLen(request.resource.data.teamName, 2, 80) &&
+        isOptStr(request.resource.data, 'teamShortCode', 12) &&
+        (!('teamCategory' in request.resource.data) || request.resource.data.teamCategory in ['school', 'personal']) &&
+        isOptStr(request.resource.data, 'teamAccentColorHex', 12) &&
+        isOptStr(request.resource.data, 'invitedUsername', 60) &&
+        isOptStr(request.resource.data, 'invitedByName', 100) &&
+        isOptStr(request.resource.data, 'message', 300) &&
+        isOptTs(request.resource.data, 'createdAt') &&
+        isOptTs(request.resource.data, 'updatedAt');
+      allow update: if isAuthenticated() && (
+        isPlatformAdmin() ||
+        (resource.data.invitedUserId == request.auth.uid &&
+         resource.data.status == 'pending' &&
+         request.resource.data.status in ['accepted', 'rejected'] &&
+         request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt']) &&
+         isOptTs(request.resource.data, 'updatedAt')) ||
+        (isTeamManager(resource.data.teamId) &&
+         request.resource.data.teamId == resource.data.teamId &&
+         request.resource.data.invitedUserId == resource.data.invitedUserId &&
+         request.resource.data.status in ['pending', 'cancelled'] &&
+         isOptStr(request.resource.data, 'message', 300) &&
+         isOptTs(request.resource.data, 'updatedAt'))
+      );
+      allow delete: if isAuthenticated() && (
+        resource.data.invitedUserId == request.auth.uid ||
+        isTeamManager(resource.data.teamId) ||
+        isPlatformAdmin()
+      );
     }
   }
 }

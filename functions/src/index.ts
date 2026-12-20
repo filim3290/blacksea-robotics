@@ -587,14 +587,16 @@ export const deleteUserAccount = onRequest(
         watchersSnap,
         ticketsSnap,
         notificationsSnap,
-        legalConsentsSnap
+        legalConsentsSnap,
+        teamInvitesSnap
       ] = await Promise.all([
         userRef.collection("fcm_tokens").get(),
         db.collection("team_memberships").where("userId", "==", uid).get(),
         db.collection("team_reopen_watchers").where("userId", "==", uid).get(),
         db.collection("support_tickets").where("userId", "==", uid).get(),
         db.collection("notifications").where("recipientUserId", "==", uid).get(),
-        db.collection("legal_consents").where("userId", "==", uid).get()
+        db.collection("legal_consents").where("userId", "==", uid).get(),
+        db.collection("team_invites").where("invitedUserId", "==", uid).get()
       ]);
 
       const affectedTeamIds = collectAffectedTeamIdsForDeletedUser(
@@ -644,6 +646,7 @@ export const deleteUserAccount = onRequest(
         ...ticketsSnap.docs.map((d) => d.ref),
         ...notificationsSnap.docs.map((d) => d.ref),
         ...legalConsentsSnap.docs.map((d) => d.ref),
+        ...teamInvitesSnap.docs.map((d) => d.ref),
         db.collection("account_memberships").doc(uid),
         userRef
       ];

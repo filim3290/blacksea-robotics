@@ -13,9 +13,11 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.unit.dp
 import com.example.ads.AdConfig
+import com.example.ads.AdFormat
 import com.example.ads.AdPlacement
 import com.example.ads.AdPolicyController
 import com.example.ads.AdProvider
+import com.example.ads.ForbiddenAdArea
 import com.example.ads.NoOpAdProvider
 import com.example.model.UserProfile
 import com.example.ui.screens.MembershipScreen
@@ -109,7 +111,7 @@ class MembershipSystemTest {
         val free = PlanEntitlements.forPlan(SubscriptionPlanId.FREE)
         assertTrue(free.existingTeamFeaturesIncluded)
         assertFalse(free.adsFree)
-        assertEquals(TeamCreationLimit.ExistingFreeRights, free.teamCreationLimit)
+        assertEquals(TeamCreationLimit.MaxTeams(1), free.teamCreationLimit)
         assertFalse(free.multipleGoogleAccounts)
         assertFalse(free.accountSwitching)
         assertFalse(free.crossTeamCollaboration)
@@ -183,7 +185,8 @@ class MembershipSystemTest {
         assertTrue(enabledService.canCreateAdditionalTeam(plusUser, currentOwnedTeamsCount = 2, nowMs).isAllowed)
         assertFalse(enabledService.canCreateAdditionalTeam(plusUser, currentOwnedTeamsCount = 3, nowMs).isAllowed)
         assertTrue(enabledService.canCreateAdditionalTeam(proUser, currentOwnedTeamsCount = 100, nowMs).isAllowed)
-        assertTrue(enabledService.canCreateAdditionalTeam(freeUser, currentOwnedTeamsCount = 1, nowMs).isAllowed)
+        assertTrue(enabledService.canCreateAdditionalTeam(freeUser, currentOwnedTeamsCount = 0, nowMs).isAllowed)
+        assertFalse(enabledService.canCreateAdditionalTeam(freeUser, currentOwnedTeamsCount = 1, nowMs).isAllowed)
 
         assertFalse(enabledService.canAddGoogleAccount(freeUser, nowMs).isAllowed)
         assertTrue(enabledService.canAddGoogleAccount(plusUser, nowMs).isAllowed)
@@ -195,28 +198,40 @@ class MembershipSystemTest {
     }
 
     @Test
-    fun `passive ad infrastructure defines all 5 placements and never serves ads right now`() {
+    fun `passive ad infrastructure forbids team workspaces, allows 1 Teams banner, and gates fullscreen ads`() {
         val defaultService = MembershipEntitlementService()
         val controller = AdPolicyController(defaultService)
         val freeUser = AccountMembership.freeFor("u_free")
 
+        // Only 4 defined placements: 1 static banner on Teams tab + 3 fullscreen non-workspace placements
         assertEquals(
             setOf(
-                AdPlacement.HOME_FEED,
-                AdPlacement.TASKS_LIST_END,
-                AdPlacement.INVENTORY_LIST_BOTTOM,
-                AdPlacement.CALENDAR_BOTTOM,
-                AdPlacement.ANNOUNCEMENTS_FEED
+                AdPlacement.TEAMS_TAB_BANNER,
+                AdPlacement.TEAM_JOIN_APPLICATION,
+                AdPlacement.TEAM_CREATE_APPLICATION,
+                AdPlacement.REWARDED_OPT_IN
             ),
             controller.getAllDefinedPlacements().toSet()
         )
+        assertEquals(listOf(AdPlacement.TEAMS_TAB_BANNER), controller.getStaticBannerPlacements())
+        assertEquals(AdFormat.BANNER_STATIC, AdPlacement.TEAMS_TAB_BANNER.format)
+        assertEquals(1, controller.getRule(AdPlacement.TEAMS_TAB_BANNER).maxPerScreen)
+        assertEquals(AdFormat.REWARDED_FULLSCREEN, AdPlacement.REWARDED_OPT_IN.format)
+        assertTrue(controller.getRule(AdPlacement.REWARDED_OPT_IN).userInitiatedOnly)
+        assertTrue(controller.getForbiddenAreas().contains(ForbiddenAdArea.TASKS))
+        assertTrue(controller.getForbiddenAreas().contains(ForbiddenAdArea.INVENTORY))
+        assertTrue(controller.getForbiddenAreas().contains(ForbiddenAdArea.CALENDAR_COMPETITIONS))
+        assertTrue(controller.getForbiddenAreas().contains(ForbiddenAdArea.ROOMS_CHAT))
+        assertTrue(controller.getForbiddenAreas().contains(ForbiddenAdArea.ANNOUNCEMENTS))
+        assertTrue(controller.getForbiddenAreas().contains(ForbiddenAdArea.HOME_WORKSPACE))
+
         assertFalse(NoOpAdProvider.isReady())
         AdPlacement.entries.forEach { placement ->
             assertFalse(controller.getRule(placement).enabled)
-            assertFalse(controller.shouldDisplayAd(placement, freeUser, itemCount = 100))
+            assertFalse(controller.shouldDisplayAd(placement, freeUser, userInitiated = true))
         }
 
-        // Even when ads are turned on with a ready provider, Plus/Pro remain ads-free
+        // Simulate future enabled state with ready provider
         val readyFakeProvider = object : AdProvider {
             override val providerId: String = "future_stub"
             override fun isReady(): Boolean = true
@@ -245,9 +260,47 @@ class MembershipSystemTest {
             status = SubscriptionStatus.ACTIVE.value,
             expiresAt = Timestamp(Date(nowMs + 86_400_000L))
         )
-        assertTrue(activeController.shouldDisplayAd(AdPlacement.HOME_FEED, freeUser, itemCount = 10, nowMs))
-        assertFalse(activeController.shouldDisplayAd(AdPlacement.HOME_FEED, plusActive, itemCount = 10, nowMs))
-        assertFalse(activeController.shouldDisplayAd(AdPlacement.TASKS_LIST_END, freeUser, itemCount = 0, nowMs))
+
+        // NEVER inside team workspace, even when everything is enabled
+        AdPlacement.entries.forEach { placement ->
+            assertFalse(
+                activeController.shouldDisplayAd(
+                    placement = placement,
+                    membership = freeUser,
+                    isInsideTeamWorkspace = true,
+                    userInitiated = true,
+                    nowMs = nowMs
+                )
+            )
+        }
+
+        // Free user outside workspace: static Teams banner allowed; Plus/Pro blocked
+        assertTrue(activeController.shouldDisplayAd(AdPlacement.TEAMS_TAB_BANNER, freeUser, nowMs = nowMs))
+        assertFalse(activeController.shouldDisplayAd(AdPlacement.TEAMS_TAB_BANNER, plusActive, nowMs = nowMs))
+
+        // Team application interstitial enforces cooldown
+        assertTrue(activeController.shouldDisplayAd(AdPlacement.TEAM_JOIN_APPLICATION, freeUser, nowMs = nowMs))
+        assertFalse(
+            activeController.shouldDisplayAd(
+                AdPlacement.TEAM_JOIN_APPLICATION,
+                freeUser,
+                lastShownAtMs = nowMs - 30_000L,
+                nowMs = nowMs
+            )
+        )
+        assertTrue(
+            activeController.shouldDisplayAd(
+                AdPlacement.TEAM_JOIN_APPLICATION,
+                freeUser,
+                lastShownAtMs = nowMs - 181_000L,
+                nowMs = nowMs
+            )
+        )
+
+        // Rewarded fullscreen requires explicit user initiation
+        assertFalse(activeController.shouldDisplayAd(AdPlacement.REWARDED_OPT_IN, freeUser, userInitiated = false, nowMs = nowMs))
+        assertTrue(activeController.shouldDisplayAd(AdPlacement.REWARDED_OPT_IN, freeUser, userInitiated = true, nowMs = nowMs))
+        assertFalse(activeController.shouldDisplayAd(AdPlacement.REWARDED_OPT_IN, plusActive, userInitiated = true, nowMs = nowMs))
     }
 
     @Test
