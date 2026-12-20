@@ -644,6 +644,7 @@ export const deleteUserAccount = onRequest(
         ...ticketsSnap.docs.map((d) => d.ref),
         ...notificationsSnap.docs.map((d) => d.ref),
         ...legalConsentsSnap.docs.map((d) => d.ref),
+        db.collection("account_memberships").doc(uid),
         userRef
       ];
 

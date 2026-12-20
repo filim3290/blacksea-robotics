@@ -482,6 +482,22 @@
     "/legal_consents/{consentId}": {
       "schema": "LegalConsent",
       "description": "Immutable owner-only legal disclosure and consent audit records"
+    },
+    "/account_memberships/{userId}": {
+      "schema": "AccountMembership",
+      "description": "Platform membership plan record (FREE/PLUS/PRO). Owner read-only; strictly server-write-only."
+    },
+    "/cross_team_invites/{inviteId}": {
+      "schema": "CrossTeamCollaborationInvite",
+      "description": "Future Pro cross-team collaboration invitation blueprint (default deny until enabled)."
+    },
+    "/cross_team_collaborations/{collabId}": {
+      "schema": "CrossTeamCollaborationRecord",
+      "description": "Future Pro scoped cross-team collaboration link blueprint (default deny until enabled)."
+    },
+    "/billing_history/{recordId}": {
+      "schema": "BillingHistoryEntry",
+      "description": "Future server-verified subscription billing history blueprint without payment card details (default deny)."
     }
   }
 }

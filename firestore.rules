@@ -1034,5 +1034,30 @@ service cloud.firestore {
         resource.data.userId == request.auth.uid || isPlatformAdmin()
       );
     }
+
+    // --- ACCOUNT MEMBERSHIPS (FREE / PLUS / PRO) ---
+    // Read-only for the owning user and platform admin; all writes strictly denied on clients
+    // so no user can ever self-escalate to PLUS or PRO or fake an ACTIVE subscription.
+    match /account_memberships/{userId} {
+      allow get: if isAuthenticated() && isValidId(userId) && (
+        isOwner(userId) || isPlatformAdmin()
+      );
+      allow list: if isPlatformAdmin();
+      allow create, update, delete: if false;
+    }
+
+    // --- FUTURE PRO CROSS-TEAM COLLABORATION (STRICTLY DISABLED UNTIL SERVER BACKEND IS LIVE) ---
+    match /cross_team_invites/{inviteId} {
+      allow read, write: if false;
+    }
+
+    match /cross_team_collaborations/{collabId} {
+      allow read, write: if false;
+    }
+
+    // --- FUTURE SERVER-VERIFIED BILLING HISTORY (NO CARD DATA, DEFAULT DENY) ---
+    match /billing_history/{recordId} {
+      allow read, write: if false;
+    }
   }
 }

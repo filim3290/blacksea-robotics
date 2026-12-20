@@ -145,9 +145,11 @@ import com.example.ui.components.TeamLogoBadge
 import com.example.ui.components.TeamModerationWarningScreen
 import com.example.ui.components.parseTeamColor
 import com.example.update.DistributionChannelResolver
+import com.example.membership.MembershipEntitlementService
 import com.example.ui.screens.AdminScreen
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.MaterialsScreen
+import com.example.ui.screens.MembershipScreen
 import com.example.ui.screens.ProfileScreen
 import com.example.ui.screens.RoomsScreen
 import com.example.ui.screens.TeamsScreen
@@ -598,8 +600,24 @@ fun MainScreen(
     val teamAccent = parseTeamColor(resolvedTeam?.accentColorHex.orEmpty(), ext.accentBlue)
     val defaultAdminSection = if (resolvedTeam != null) "members" else "applications"
 
-    BackHandler(enabled = currentTab != NavItem.HOME) {
-        currentTab = NavItem.HOME
+    val membershipEntitlementService = remember { MembershipEntitlementService() }
+    val showMembershipEntry = membershipEntitlementService.isMembershipScreenVisible()
+    var showMembershipScreen by rememberSaveable { mutableStateOf(false) }
+
+    BackHandler(enabled = showMembershipScreen || currentTab != NavItem.HOME) {
+        if (showMembershipScreen) {
+            showMembershipScreen = false
+        } else {
+            currentTab = NavItem.HOME
+        }
+    }
+
+    if (showMembershipScreen && showMembershipEntry) {
+        MembershipScreen(
+            onBack = { showMembershipScreen = false },
+            entitlementService = membershipEntitlementService
+        )
+        return
     }
 
     val isWorkspaceBlockedView = resolvedTeam != null &&
@@ -821,6 +839,9 @@ fun MainScreen(
                                     adminInitialSection = defaultAdminSection
                                     currentTab = NavItem.ADMIN
                                 },
+                                onNavigateToMembership = if (showMembershipEntry) {
+                                    { showMembershipScreen = true }
+                                } else null,
                                 onSwitchTeam = { currentTab = NavItem.TEAMS },
                                 onTeamDeleted = {
                                     activeTeamId = activeTeamIds.firstOrNull { it != activeTeamId }
@@ -1115,6 +1136,9 @@ fun MainScreen(
                                     adminInitialSection = defaultAdminSection
                                     currentTab = NavItem.ADMIN
                                 },
+                                onNavigateToMembership = if (showMembershipEntry) {
+                                    { showMembershipScreen = true }
+                                } else null,
                                 onSwitchTeam = { currentTab = NavItem.TEAMS },
                                 onTeamDeleted = {
                                     activeTeamId = activeTeamIds.firstOrNull { it != activeTeamId }
@@ -1207,6 +1231,7 @@ private fun ScreenContent(
     onNavigateToFiles: () -> Unit,
     onNavigateToWorkspace: (String) -> Unit = {},
     onNavigateToAdmin: () -> Unit = {},
+    onNavigateToMembership: (() -> Unit)? = null,
     onSwitchTeam: () -> Unit = {},
     onTeamDeleted: () -> Unit = onSwitchTeam,
     onSignOut: () -> Unit,
@@ -1298,6 +1323,7 @@ private fun ScreenContent(
                 updateManager = updateManager,
                 onShowUpdateDialog = onShowUpdateDialog,
                 onNavigateToAdmin = onNavigateToAdmin,
+                onNavigateToMembership = onNavigateToMembership,
                 onSwitchTeam = onSwitchTeam,
                 onSignOut = onSignOut,
                 onAccountDeleted = onAccountDeleted
