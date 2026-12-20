@@ -181,8 +181,11 @@ fun MainScreen(
     updateManager: com.example.update.AppUpdateManager? = null,
     availableUpdate: com.example.update.AppReleaseInfo? = null,
     notificationNavEvent: com.example.NotificationNavEvent? = null,
+    isSelfDeleting: Boolean = false,
     onConsumeNotificationNav: () -> Unit = {},
     onShowUpdateDialog: (com.example.update.AppReleaseInfo) -> Unit = {},
+    onDeleteStarting: () -> Unit = {},
+    onDeleteFailed: () -> Unit = {},
     onSignOut: () -> Unit,
     onAccountDeleted: () -> Unit = onSignOut
 ) {
@@ -198,7 +201,7 @@ fun MainScreen(
     var legalConsentError by remember { mutableStateOf<String?>(null) }
 
     val gateProfile = currentUserProfile
-    if (gateProfile == null) {
+    if (isSelfDeleting || gateProfile == null) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -861,6 +864,8 @@ fun MainScreen(
                                     currentTab = NavItem.HOME
                                 },
                                 onSignOut = onSignOut,
+                                onDeleteStarting = onDeleteStarting,
+                                onDeleteFailed = onDeleteFailed,
                                 onAccountDeleted = onAccountDeleted
                             )
                         }
@@ -1159,6 +1164,8 @@ fun MainScreen(
                                     currentTab = NavItem.HOME
                                 },
                                 onSignOut = onSignOut,
+                                onDeleteStarting = onDeleteStarting,
+                                onDeleteFailed = onDeleteFailed,
                                 onAccountDeleted = onAccountDeleted
                             )
                         }
@@ -1249,6 +1256,8 @@ private fun ScreenContent(
     onNavigateToMembership: (() -> Unit)? = null,
     onSwitchTeam: () -> Unit = {},
     onTeamDeleted: () -> Unit = onSwitchTeam,
+    onDeleteStarting: () -> Unit = {},
+    onDeleteFailed: () -> Unit = {},
     onSignOut: () -> Unit,
     onAccountDeleted: () -> Unit = onSignOut
 ) {
@@ -1341,6 +1350,8 @@ private fun ScreenContent(
                 onNavigateToAdmin = onNavigateToAdmin,
                 onNavigateToMembership = onNavigateToMembership,
                 onSwitchTeam = onSwitchTeam,
+                onDeleteStarting = onDeleteStarting,
+                onDeleteFailed = onDeleteFailed,
                 onSignOut = onSignOut,
                 onAccountDeleted = onAccountDeleted
             )

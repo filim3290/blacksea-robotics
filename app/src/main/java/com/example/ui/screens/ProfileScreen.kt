@@ -62,6 +62,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -87,9 +88,11 @@ import com.example.ui.components.BlockedUsersDialog
 import com.example.ui.components.EditProfileDialog
 import com.example.ui.components.LegalDocumentReaderDialog
 import com.example.ui.components.PrivacyPolicyDialog
+import com.example.ui.components.AvatarPickerDialog
 import com.example.ui.components.TeamBadge
 import com.example.ui.components.TeamLogoBadge
 import com.example.ui.components.TermsOfUseDialog
+import com.example.ui.components.UserAvatarImage
 import com.example.ui.components.UserRolesRow
 import com.example.ui.components.parseTeamColor
 import com.example.ui.theme.blackseaColors
@@ -117,6 +120,8 @@ fun ProfileScreen(
     onNavigateToAdmin: () -> Unit = {},
     onNavigateToMembership: (() -> Unit)? = null,
     onSwitchTeam: () -> Unit = {},
+    onDeleteStarting: () -> Unit = {},
+    onDeleteFailed: () -> Unit = {},
     onSignOut: () -> Unit,
     onAccountDeleted: () -> Unit = onSignOut,
     modifier: Modifier = Modifier
@@ -140,6 +145,8 @@ fun ProfileScreen(
     var showTermsDialog by remember { mutableStateOf(false) }
     var activeLegalDocToRead by remember { mutableStateOf<LegalDocumentType?>(null) }
     var isUpdatingOptionalPref by remember { mutableStateOf(false) }
+    var showAvatarPickerDialog by remember { mutableStateOf(false) }
+    var isSavingAvatar by remember { mutableStateOf(false) }
 
     val knownMemberships by remember(repository, activeTeam?.id) {
         if (repository != null && activeTeam != null) {
@@ -182,18 +189,40 @@ fun ProfileScreen(
                     .padding(24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Surface(
-                    shape = CircleShape,
-                    color = ext.accentBlueContainer,
-                    modifier = Modifier.size(72.dp)
+                Box(
+                    modifier = Modifier
+                        .size(80.dp)
+                        .clip(CircleShape)
+                        .clickable(enabled = repository != null && currentUserProfile != null) {
+                            showAvatarPickerDialog = true
+                        }
+                        .testTag("profile_avatar_button"),
+                    contentAlignment = Alignment.BottomEnd
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Text(
-                            text = currentUserProfile?.getFullName()?.take(1)?.uppercase() ?: "U",
-                            fontSize = 28.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = ext.accentBlue
-                        )
+                    UserAvatarImage(
+                        photoUrl = currentUserProfile?.photoUrl,
+                        fallbackInitial = currentUserProfile?.getFullName()?.take(1)?.uppercase() ?: "U",
+                        contentDescription = "Profil resmi seç",
+                        size = 80.dp,
+                        initialFontSize = 30.sp,
+                        modifier = Modifier.align(Alignment.Center)
+                    )
+                    if (repository != null && currentUserProfile != null) {
+                        Surface(
+                            shape = CircleShape,
+                            color = ext.accentBlueSolid,
+                            border = BorderStroke(2.dp, MaterialTheme.colorScheme.surface),
+                            modifier = Modifier.size(26.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Default.Edit,
+                                    contentDescription = "Profil resmini değiştir",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            }
+                        }
                     }
                 }
 
@@ -993,6 +1022,7 @@ fun ProfileScreen(
                 Button(
                     onClick = {
                         isDeletingAccount = true
+                        onDeleteStarting()
                         scope.launch {
                             try {
                                 repository.deleteOwnAccount()
@@ -1000,11 +1030,14 @@ fun ProfileScreen(
                                 Toast.makeText(context, "Hesabınız kalıcı olarak silindi.", Toast.LENGTH_LONG).show()
                                 onAccountDeleted()
                             } catch (ce: CancellationException) {
+                                onDeleteFailed()
                                 throw ce
                             } catch (_: RecentLoginRequiredException) {
+                                onDeleteFailed()
                                 showDeleteStep2 = false
                                 showReauthRequiredDialog = true
                             } catch (e: Exception) {
+                                onDeleteFailed()
                                 Toast.makeText(
                                     context,
                                     sanitizeUserErrorMessage(e, "Hesap silinemedi. Lütfen tekrar deneyin."),
@@ -1093,6 +1126,7 @@ fun ProfileScreen(
                                     val firebaseUser = Firebase.auth.currentUser
                                         ?: throw IllegalStateException("Oturum bulunamadı.")
                                     firebaseUser.reauthenticate(authCred).await()
+                                    onDeleteStarting()
                                     repository.deleteOwnAccount()
                                     showReauthRequiredDialog = false
                                     Toast.makeText(context, "Hesabınız kalıcı olarak silindi.", Toast.LENGTH_LONG).show()
@@ -1101,10 +1135,13 @@ fun ProfileScreen(
                                     Toast.makeText(context, "Google kimlik doğrulaması geçersiz.", Toast.LENGTH_LONG).show()
                                 }
                             } catch (ce: CancellationException) {
+                                onDeleteFailed()
                                 throw ce
                             } catch (_: GetCredentialCancellationException) {
+                                onDeleteFailed()
                                 Toast.makeText(context, "Doğrulama iptal edildi.", Toast.LENGTH_SHORT).show()
                             } catch (e: Exception) {
+                                onDeleteFailed()
                                 Toast.makeText(
                                     context,
                                     sanitizeUserErrorMessage(e, "Yeniden doğrulama başarısız oldu."),
@@ -1140,6 +1177,32 @@ fun ProfileScreen(
                     modifier = Modifier.heightIn(min = 48.dp)
                 ) {
                     Text("İptal")
+                }
+            }
+        )
+    }
+
+    if (showAvatarPickerDialog && repository != null && currentUserProfile != null) {
+        AvatarPickerDialog(
+            currentPhotoUrl = currentUserProfile.photoUrl,
+            isSaving = isSavingAvatar,
+            onDismiss = { showAvatarPickerDialog = false },
+            onSelectAndSave = { chosenKey ->
+                isSavingAvatar = true
+                scope.launch {
+                    val res = repository.updateOwnAvatar(currentUid, chosenKey)
+                    isSavingAvatar = false
+                    if (res.isSuccess) {
+                        showAvatarPickerDialog = false
+                        val msg = if (chosenKey.isBlank()) "Profil resmi kaldırıldı." else "Profil resmi güncellendi."
+                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                    } else {
+                        Toast.makeText(
+                            context,
+                            sanitizeUserErrorMessage(res.exceptionOrNull(), "Profil resmi kaydedilemedi."),
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
                 }
             }
         )

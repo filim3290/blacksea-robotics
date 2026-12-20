@@ -352,6 +352,7 @@ data class CommunityUserSummary(
 
     companion object {
         fun fromProfile(profile: UserProfile): CommunityUserSummary? {
+            if (profile.status.equals("deleted", ignoreCase = true)) return null
             val uid = profile.userId.ifBlank { profile.id }.trim()
             if (uid.isBlank()) return null
             val first = profile.firstName.trim()

@@ -258,4 +258,67 @@ class CommunityAndBackupTest {
         // Search input exists and accepts text
         composeTestRule.onNodeWithTag("community_users_search_input").performTextInput("mert")
     }
+
+    @Test
+    fun `CommunityUserSummary hides deleted users from public directory`() {
+        val deletedLower = UserProfile(
+            id = "u_del_1",
+            userId = "u_del_1",
+            firstName = "Silinen",
+            lastName = "Hesap",
+            username = "silinen1",
+            status = "deleted"
+        )
+        val deletedUpper = deletedLower.copy(id = "u_del_2", userId = "u_del_2", status = "DELETED")
+        assertNull(CommunityUserSummary.fromProfile(deletedLower))
+        assertNull(CommunityUserSummary.fromProfile(deletedUpper))
+    }
+
+    @Test
+    fun `PresetAvatars exposes 5 unique girl and 5 unique boy avatars and resolves keys`() {
+        val girls = com.example.ui.components.PresetAvatars.GIRLS
+        val boys = com.example.ui.components.PresetAvatars.BOYS
+        val all = com.example.ui.components.PresetAvatars.ALL
+
+        assertEquals(5, girls.size)
+        assertEquals(5, boys.size)
+        assertEquals(10, all.size)
+        assertEquals(10, all.map { it.key }.toSet().size)
+        assertEquals(10, all.map { it.drawableRes }.toSet().size)
+
+        val resolvedGirl = com.example.ui.components.PresetAvatars.resolve("preset:girl_3")
+        assertNotNull(resolvedGirl)
+        assertEquals(com.example.ui.components.AvatarGender.GIRL, resolvedGirl?.gender)
+
+        val resolvedBoy = com.example.ui.components.PresetAvatars.resolve("preset:boy_4")
+        assertNotNull(resolvedBoy)
+        assertEquals(com.example.ui.components.AvatarGender.BOY, resolvedBoy?.gender)
+
+        assertNull(com.example.ui.components.PresetAvatars.resolve("https://example.com/photo.jpg"))
+        assertNull(com.example.ui.components.PresetAvatars.resolve(""))
+    }
+
+    @Test
+    fun `CommunityUsersDirectory renders user with preset avatar without crashing`() {
+        val users = listOf(
+            CommunityUserSummary("u10", "Elif Kaya", "elif_bot", "preset:girl_2"),
+            CommunityUserSummary("u11", "Kerem Ak", "kerem_cad", "preset:boy_1")
+        )
+        composeTestRule.setContent {
+            BlackseaRoboticsTheme(darkTheme = false) {
+                CommunityUsersDirectory(
+                    currentUserId = "u10",
+                    users = users,
+                    searchQuery = "",
+                    onSearchQueryChange = {},
+                    canInvite = false,
+                    onInviteClick = {}
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Elif Kaya (Sen)").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Kerem Ak").assertIsDisplayed()
+    }
 }
+

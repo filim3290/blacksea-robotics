@@ -218,7 +218,8 @@ service cloud.firestore {
         (!('blockedUserIds' in d) || (d.blockedUserIds is list && d.blockedUserIds.size() <= 500)) &&
         isOptStr(d, 'appVersionName', 40) &&
         isOptIntMin(d, 'appVersionCode', 0) &&
-        isOptStr(d, 'activeTeamId', 128);
+        isOptStr(d, 'activeTeamId', 128) &&
+        isOptStr(d, 'photoUrl', 500);
     }
 
     function canUpdateUser(userId) {
@@ -233,7 +234,7 @@ service cloud.firestore {
            'legalCommunityVersion', 'legalOptionalOptIn',
            'legalConsentAcceptedAt', 'termsVersion', 'termsAcceptedAt',
            'privacyAcceptedAt', 'blockedUserIds', 'appVersionName',
-           'appVersionCode', 'activeTeamId', 'updatedAt'
+           'appVersionCode', 'activeTeamId', 'photoUrl', 'updatedAt'
          ]) &&
          isValidUserSelfServiceFields(d)) ||
         (!isOwn &&
@@ -769,7 +770,7 @@ service cloud.firestore {
            request.resource.data.isTeamAdmin == resource.data.isTeamAdmin &&
            request.resource.data.role == resource.data.role &&
            request.resource.data.roles == resource.data.roles && (
-             request.resource.data.diff(resource.data).affectedKeys().hasOnly(['userName', 'updatedAt']) ||
+             request.resource.data.diff(resource.data).affectedKeys().hasOnly(['userName', 'userPhotoUrl', 'updatedAt']) ||
              (resource.data.status == 'revoked' &&
               request.resource.data.status == 'revoked' &&
               request.resource.data.diff(resource.data).affectedKeys().hasOnly([
@@ -872,7 +873,7 @@ service cloud.firestore {
          request.resource.data.get('senderId', '') == request.auth.uid &&
          'teamId' in request.resource.data &&
          hasMembership(request.resource.data.teamId, request.auth.uid)) ||
-        (request.resource.data.get('type', '') in ['team_application_pending', 'support_ticket'] &&
+        (request.resource.data.get('type', '') in ['team_application_pending', 'team_created_audit', 'support_ticket'] &&
          request.resource.data.get('teamId', '') == 'platform_admin' &&
          request.resource.data.get('recipientUserId', '') == 'platform_admins' &&
          request.resource.data.get('senderId', '') == request.auth.uid) ||

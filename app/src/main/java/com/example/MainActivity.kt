@@ -46,6 +46,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.app.NotificationManagerCompat
+import androidx.credentials.ClearCredentialStateRequest
+import androidx.credentials.CredentialManager
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -439,6 +441,8 @@ fun AppContent(
                 if (!isFounderEmail && !isSelfDeleting) {
                     BackgroundNotificationWorker.cancelPeriodicSync(context)
                     RealtimeNotificationService.stop(context)
+                    Firebase.auth.signOut()
+                    currentUser = null
                     isAuthCompleted = false
                     Toast.makeText(
                         context,
@@ -612,8 +616,11 @@ fun AppContent(
                     updateManager = updateManager,
                     availableUpdate = inAppLatestUpdate,
                     notificationNavEvent = notificationNavEvent,
+                    isSelfDeleting = isSelfDeleting,
                     onConsumeNotificationNav = onConsumeNotificationNav,
                     onShowUpdateDialog = { release -> availableUpdate = release },
+                    onDeleteStarting = { isSelfDeleting = true },
+                    onDeleteFailed = { isSelfDeleting = false },
                     onSignOut = {
                         BackgroundNotificationWorker.cancelPeriodicSync(context)
                         RealtimeNotificationService.stop(context)
@@ -635,6 +642,12 @@ fun AppContent(
                         Firebase.auth.signOut()
                         currentUser = null
                         isAuthCompleted = false
+                        scope.launch {
+                            try {
+                                CredentialManager.create(context).clearCredentialState(ClearCredentialStateRequest())
+                            } catch (_: Exception) {
+                            }
+                        }
                     }
                 )
             }

@@ -21,6 +21,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -55,7 +57,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -84,6 +85,7 @@ import com.example.model.TeamInvite
 import com.example.model.TeamMembership
 import com.example.model.UserProfile
 import com.example.ui.components.TeamDiscoveryDialogsHost
+import com.example.ui.components.UserAvatarImage
 import com.example.ui.components.buildCategorizedTeamsState
 import com.example.ui.components.filterDiscoverableTeams
 import com.example.ui.components.teamDiscoveryListItems
@@ -116,7 +118,7 @@ fun TeamsScreen(
     val ext = MaterialTheme.blackseaColors
     val scope = rememberCoroutineScope()
 
-    var selectedTabIndex by rememberSaveable { mutableIntStateOf(0) } // 0 = Takımlar, 1 = Kullanıcılar
+    val pagerState = rememberPagerState(initialPage = 0, pageCount = { 2 })
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var userSearchQuery by rememberSaveable { mutableStateOf("") }
     var selectedSchoolFilter by rememberSaveable { mutableStateOf("Tümü") }
@@ -273,13 +275,13 @@ fun TeamsScreen(
         }
 
         TabRow(
-            selectedTabIndex = selectedTabIndex,
+            selectedTabIndex = pagerState.currentPage,
             containerColor = MaterialTheme.colorScheme.surface,
             contentColor = ext.accentBlue
         ) {
             Tab(
-                selected = selectedTabIndex == 0,
-                onClick = { selectedTabIndex = 0 },
+                selected = pagerState.currentPage == 0,
+                onClick = { scope.launch { pagerState.animateScrollToPage(0) } },
                 modifier = Modifier
                     .heightIn(min = 48.dp)
                     .testTag("community_tab_teams"),
@@ -287,21 +289,21 @@ fun TeamsScreen(
                     val label = if (incomingInvites.isNotEmpty()) "Takımlar (${incomingInvites.size})" else "Takımlar"
                     Text(
                         text = label,
-                        fontWeight = if (selectedTabIndex == 0) FontWeight.Bold else FontWeight.Medium,
+                        fontWeight = if (pagerState.currentPage == 0) FontWeight.Bold else FontWeight.Medium,
                         maxLines = 1
                     )
                 }
             )
             Tab(
-                selected = selectedTabIndex == 1,
-                onClick = { selectedTabIndex = 1 },
+                selected = pagerState.currentPage == 1,
+                onClick = { scope.launch { pagerState.animateScrollToPage(1) } },
                 modifier = Modifier
                     .heightIn(min = 48.dp)
                     .testTag("community_tab_users"),
                 text = {
                     Text(
                         text = "Kullanıcılar",
-                        fontWeight = if (selectedTabIndex == 1) FontWeight.Bold else FontWeight.Medium,
+                        fontWeight = if (pagerState.currentPage == 1) FontWeight.Bold else FontWeight.Medium,
                         maxLines = 1
                     )
                 }
@@ -310,15 +312,22 @@ fun TeamsScreen(
 
         HorizontalDivider(color = ext.cardBorder)
 
-        if (selectedTabIndex == 0) {
-            LazyColumn(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .padding(horizontal = 14.dp),
-                contentPadding = PaddingValues(vertical = 14.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
+        HorizontalPager(
+            state = pagerState,
+            beyondViewportPageCount = 1,
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .testTag("community_horizontal_pager")
+        ) { page ->
+            if (page == 0) {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 14.dp),
+                    contentPadding = PaddingValues(vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
                 if (incomingInvites.isNotEmpty()) {
                     item(key = "incoming_invites_header") {
                         Text(
@@ -454,17 +463,18 @@ fun TeamsScreen(
                     }
                 )
             }
-        } else {
-            // Kullanıcılar tab (privacy-safe public directory: displayName + @username ONLY)
-            CommunityUsersDirectory(
-                currentUserId = currentUserId,
-                users = filteredUsers,
-                searchQuery = userSearchQuery,
-                onSearchQueryChange = { userSearchQuery = it },
-                canInvite = manageableTeams.isNotEmpty(),
-                onInviteClick = { user -> inviteTargetUser = user },
-                modifier = Modifier.weight(1f)
-            )
+            } else {
+                // Kullanıcılar tab (privacy-safe public directory: displayName + @username + avatar ONLY)
+                CommunityUsersDirectory(
+                    currentUserId = currentUserId,
+                    users = filteredUsers,
+                    searchQuery = userSearchQuery,
+                    onSearchQueryChange = { userSearchQuery = it },
+                    canInvite = manageableTeams.isNotEmpty(),
+                    onInviteClick = { user -> inviteTargetUser = user },
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
         }
     }
 
@@ -1001,20 +1011,13 @@ fun CommunityUsersDirectory(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(42.dp)
-                                    .clip(CircleShape)
-                                    .background(ext.accentBlueContainer),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = user.avatarInitial(),
-                                    fontWeight = FontWeight.Black,
-                                    fontSize = 16.sp,
-                                    color = ext.accentBlue
-                                )
-                            }
+                            UserAvatarImage(
+                                photoUrl = user.photoUrl,
+                                fallbackInitial = user.avatarInitial(),
+                                contentDescription = "${user.displayName} profil resmi",
+                                size = 42.dp,
+                                initialFontSize = 16.sp
+                            )
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = if (isMe) "${user.displayName} (Sen)" else user.displayName,

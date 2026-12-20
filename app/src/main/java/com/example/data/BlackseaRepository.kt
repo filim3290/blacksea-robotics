@@ -83,7 +83,10 @@ import com.google.firebase.storage.FirebaseStorage
 import com.google.firebase.storage.StorageMetadata
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
@@ -258,6 +261,14 @@ class BlackseaRepository(val db: FirebaseFirestore) {
     )
 
     private val auth get() = Firebase.auth
+
+    private val accountDeleteHttpClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(6, TimeUnit.SECONDS)
+            .readTimeout(10, TimeUnit.SECONDS)
+            .writeTimeout(10, TimeUnit.SECONDS)
+            .build()
+    }
 
     private val safeContextOrNull: Context?
         get() = try { db.app.applicationContext } catch (_: Exception) { null }
@@ -1298,7 +1309,8 @@ class BlackseaRepository(val db: FirebaseFirestore) {
         firstName: String,
         lastName: String,
         username: String,
-        team: String
+        team: String,
+        photoUrl: String? = null
     ) {
         val cleanId = userId.trim()
         if (cleanId.isBlank()) return
@@ -1315,6 +1327,9 @@ class BlackseaRepository(val db: FirebaseFirestore) {
             if (team.isNotBlank()) {
                 put("team", team.trim())
             }
+            if (photoUrl != null) {
+                put("photoUrl", photoUrl.trim().take(500))
+            }
             put("updatedAt", FieldValue.serverTimestamp())
         }
         try {
@@ -1327,20 +1342,68 @@ class BlackseaRepository(val db: FirebaseFirestore) {
         }
     }
 
+    suspend fun updateOwnAvatar(userId: String, photoUrl: String): Result<Unit> {
+        val cleanId = userId.trim()
+        if (cleanId.isBlank()) return Result.failure(IllegalArgumentException("Kullanıcı bulunamadı."))
+        val cleanPhoto = photoUrl.trim().take(500)
+        return try {
+            db.collection("users").document(cleanId).update(
+                mapOf(
+                    "photoUrl" to cleanPhoto,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            // Best-effort batched sync across existing team memberships so avatars stay consistent everywhere.
+            try {
+                val membershipsSnap = db.collection("team_memberships")
+                    .whereEqualTo("userId", cleanId)
+                    .get()
+                    .await()
+                if (!membershipsSnap.isEmpty) {
+                    membershipsSnap.documents.chunked(400).forEach { chunk ->
+                        val batch = db.batch()
+                        chunk.forEach { doc ->
+                            batch.update(
+                                doc.reference,
+                                mapOf(
+                                    "userPhotoUrl" to cleanPhoto,
+                                    "updatedAt" to FieldValue.serverTimestamp()
+                                )
+                            )
+                        }
+                        batch.commit().await()
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                logDebugWarn("Repository", "Skipping membership avatar batch sync", e)
+            }
+            Result.success(Unit)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, "users/$cleanId")
+            Result.failure(e)
+        }
+    }
+
     suspend fun updateUserDisplayAcrossTeams(
         userId: String,
         firstName: String,
         lastName: String,
         username: String,
         activeTeamId: String,
-        subTeam: String
+        subTeam: String,
+        photoUrl: String? = null
     ) {
         updateOwnProfile(
             userId = userId,
             firstName = firstName,
             lastName = lastName,
             username = username,
-            team = subTeam
+            team = subTeam,
+            photoUrl = photoUrl
         )
         val cleanId = userId.trim()
         if (cleanId.isBlank()) return
@@ -1355,20 +1418,46 @@ class BlackseaRepository(val db: FirebaseFirestore) {
         } ?: return
 
         if (membershipsSnap.isEmpty) return
-        membershipsSnap.documents.forEach { doc ->
-            val updates = mutableMapOf<String, Any>(
-                "userName" to displayName,
-                "updatedAt" to FieldValue.serverTimestamp()
-            )
-            if (activeTeamId.isNotBlank() && doc.getString("teamId") == activeTeamId && subTeam.isNotBlank()) {
-                updates["subTeam"] = subTeam.trim()
+        membershipsSnap.documents.chunked(400).forEach { chunk ->
+            val batch = db.batch()
+            chunk.forEach { doc ->
+                val updates = mutableMapOf<String, Any>(
+                    "userName" to displayName,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                if (photoUrl != null) {
+                    updates["userPhotoUrl"] = photoUrl.trim().take(500)
+                }
+                if (activeTeamId.isNotBlank() && doc.getString("teamId") == activeTeamId && subTeam.isNotBlank()) {
+                    updates["subTeam"] = subTeam.trim()
+                }
+                batch.update(doc.reference, updates)
             }
             try {
-                doc.reference.update(updates).await()
+                batch.commit().await()
             } catch (ce: CancellationException) {
                 throw ce
             } catch (e: Exception) {
-                logDebugWarn("Repository", "Skipping membership display update for ${doc.id}", e)
+                logDebugWarn("Repository", "Batch membership display update failed; falling back to individual updates", e)
+                chunk.forEach { doc ->
+                    val updates = mutableMapOf<String, Any>(
+                        "userName" to displayName,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                    if (photoUrl != null) {
+                        updates["userPhotoUrl"] = photoUrl.trim().take(500)
+                    }
+                    if (activeTeamId.isNotBlank() && doc.getString("teamId") == activeTeamId && subTeam.isNotBlank()) {
+                        updates["subTeam"] = subTeam.trim()
+                    }
+                    try {
+                        doc.reference.update(updates).await()
+                    } catch (innerCe: CancellationException) {
+                        throw innerCe
+                    } catch (inner: Exception) {
+                        logDebugWarn("Repository", "Skipping membership display update for ${doc.id}", inner)
+                    }
+                }
             }
         }
     }
@@ -1675,25 +1764,32 @@ class BlackseaRepository(val db: FirebaseFirestore) {
             return Result.failure(e)
         }
 
-        // Enforce Free (1 active team) / Plus (3) / Pro (unlimited) creation quota
-        val ownedSnap = try {
-            db.collection("teams")
-                .whereEqualTo("founderId", uid)
-                .get()
-                .await()
-        } catch (e: Exception) {
-            logDebugWarn("Repository", "Owned team quota check fallback skipped", e)
-            null
+        // Enforce Free (1 active team) / Plus (3) / Pro (unlimited) creation quota in parallel.
+        val (ownedSnap, resolvedMembership) = coroutineScope {
+            val ownedDeferred = async {
+                try {
+                    db.collection("teams")
+                        .whereEqualTo("founderId", uid)
+                        .get()
+                        .await()
+                } catch (e: Exception) {
+                    logDebugWarn("Repository", "Owned team quota check fallback skipped", e)
+                    null
+                }
+            }
+            val membershipDeferred = async {
+                accountMembership ?: try {
+                    val memDoc = db.collection("account_memberships").document(uid).get().await()
+                    memDoc.toObject(AccountMembership::class.java)
+                } catch (_: Exception) {
+                    AccountMembership.freeFor(uid)
+                }
+            }
+            ownedDeferred.await() to membershipDeferred.await()
         }
         if (ownedSnap != null) {
             val activeOwnedCount = ownedSnap.toObjects(TeamInfo::class.java)
                 .count { it.countsTowardCreationQuota() }
-            val resolvedMembership = accountMembership ?: try {
-                val memDoc = db.collection("account_memberships").document(uid).get().await()
-                memDoc.toObject(AccountMembership::class.java)
-            } catch (_: Exception) {
-                AccountMembership.freeFor(uid)
-            }
             val decision = MembershipEntitlementService().evaluateOwnedTeamCreationLimit(
                 membership = resolvedMembership,
                 currentOwnedTeamsCount = activeOwnedCount
@@ -1717,13 +1813,6 @@ class BlackseaRepository(val db: FirebaseFirestore) {
         val path = "teams/$teamId"
 
         return try {
-            ensureBaseUserProfileOnGoogleSignIn(
-                userId = uid,
-                email = founderEmail,
-                displayName = cleanMgrName,
-                photoUrl = founderPhotoUrl
-            )
-
             // Instant activation: no blocking admin approval gate; platform admin still audits & moderates.
             val payload = mapOf(
                 "name" to cleanName,
@@ -1777,7 +1866,8 @@ class BlackseaRepository(val db: FirebaseFirestore) {
                 SetOptions.merge()
             ).await()
 
-            ensureDefaultRoomsExist(teamId)
+            // Batch-write all default rooms in a single round-trip (brand-new team has no existing rooms).
+            ensureDefaultRoomsExist(teamId, skipExistenceCheck = true)
 
             if (backupData != null) {
                 importTeamBackupIntoTeam(
@@ -1788,36 +1878,42 @@ class BlackseaRepository(val db: FirebaseFirestore) {
                 )
             }
 
-            try {
-                db.collection("users").document(uid).update(
-                    mapOf(
-                        "activeTeamId" to teamId,
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                ).await()
-            } catch (e: Exception) {
-                logDebugWarn("Repository", "activeTeamId update skipped after team creation", e)
-            }
-
-            // Audit alert for platform admin oversight (non-blocking).
-            try {
-                val categoryText = TeamCategory.displayName(normalizedCategory)
-                val locationText = listOf(cleanSchool, cleanCity).filter { it.isNotBlank() }.joinToString(" - ")
-                val detailText = listOf(categoryText, locationText, cleanComp).filter { it.isNotBlank() }.joinToString(" • ")
-                createNotification(
-                    recipientUserId = "platform_admins",
-                    title = "Yeni Ekip Oluşturuldu: $cleanName",
-                    message = "$detailText ekibi aktif edildi. Denetlemek için Takımlar sekmesini kullanabilirsiniz.",
-                    type = "team_created_audit",
-                    targetId = teamId,
-                    targetRoomId = teamId,
-                    senderName = cleanMgrName,
-                    senderId = uid,
-                    teamId = "platform_admin",
-                    teamName = "BlackSea Robotics Platform"
-                )
-            } catch (e: Exception) {
-                logDebugWarn("Repository", "Admin audit notification skipped", e)
+            // Update activeTeamId and emit non-blocking platform audit notification concurrently.
+            coroutineScope {
+                val activeTeamJob = async {
+                    try {
+                        db.collection("users").document(uid).update(
+                            mapOf(
+                                "activeTeamId" to teamId,
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        ).await()
+                    } catch (e: Exception) {
+                        logDebugWarn("Repository", "activeTeamId update skipped after team creation", e)
+                    }
+                }
+                val auditJob = async {
+                    try {
+                        val categoryText = TeamCategory.displayName(normalizedCategory)
+                        val locationText = listOf(cleanSchool, cleanCity).filter { it.isNotBlank() }.joinToString(" - ")
+                        val detailText = listOf(categoryText, locationText, cleanComp).filter { it.isNotBlank() }.joinToString(" • ")
+                        createNotification(
+                            recipientUserId = "platform_admins",
+                            title = "Yeni Ekip Oluşturuldu: $cleanName",
+                            message = "$detailText ekibi aktif edildi. Denetlemek için Takımlar sekmesini kullanabilirsiniz.",
+                            type = "team_created_audit",
+                            targetId = teamId,
+                            targetRoomId = teamId,
+                            senderName = cleanMgrName,
+                            senderId = uid,
+                            teamId = "platform_admin",
+                            teamName = "BlackSea Robotics Platform"
+                        )
+                    } catch (e: Exception) {
+                        logDebugWarn("Repository", "Admin audit notification skipped", e)
+                    }
+                }
+                awaitAll(activeTeamJob, auditJob)
             }
             Result.success(teamId)
         } catch (ce: CancellationException) {
@@ -3394,21 +3490,17 @@ class BlackseaRepository(val db: FirebaseFirestore) {
         val path = "users/$uid"
         val currentUser = auth.currentUser ?: throw IllegalStateException("Aktif oturum bulunamadı.")
         try {
-            // Try server-side Cloud Function deletion first (removes Firestore docs, Storage files, and Auth account atomically)
+            // Try fast server-side Cloud Function deletion first (removes Firestore docs, Storage files, and Auth account).
             val serverDeleted = try {
-                val idToken = currentUser.getIdToken(true).await()?.token.orEmpty()
+                val idToken = currentUser.getIdToken(false).await()?.token.orEmpty()
                 if (idToken.isNotBlank()) {
                     withContext(Dispatchers.IO) {
-                        val client = OkHttpClient.Builder()
-                            .connectTimeout(15, TimeUnit.SECONDS)
-                            .readTimeout(45, TimeUnit.SECONDS)
-                            .build()
                         val req = Request.Builder()
                             .url("https://us-central1-gen-lang-client-0922417463.cloudfunctions.net/deleteUserAccount")
                             .post("{}".toRequestBody("application/json; charset=utf-8".toMediaType()))
                             .header("Authorization", "Bearer $idToken")
                             .build()
-                        client.newCall(req).execute().use { resp ->
+                        accountDeleteHttpClient.newCall(req).execute().use { resp ->
                             resp.isSuccessful
                         }
                     }
@@ -3423,6 +3515,12 @@ class BlackseaRepository(val db: FirebaseFirestore) {
             }
 
             if (serverDeleted) {
+                // Guarantee users/{uid} is deleted from the active custom DB even if server cleanup lagged or targeted a different DB.
+                try {
+                    db.collection("users").document(uid).delete().await()
+                } catch (_: Exception) {
+                    // Already removed by Cloud Function or auth token already revoked.
+                }
                 safeContextOrNull?.getSharedPreferences("bsr_fcm_prefs", Context.MODE_PRIVATE)
                     ?.edit()?.clear()?.apply()
                 return
@@ -3435,42 +3533,6 @@ class BlackseaRepository(val db: FirebaseFirestore) {
                 throw RecentLoginRequiredException()
             }
 
-            // Fallback client cleanup if Cloud Function is not deployed or unreachable
-            val userDocSnap = try {
-                db.collection("users").document(uid).get().await()
-            } catch (_: Exception) {
-                null
-            }
-            val profileStoragePath = userDocSnap?.getString("photoStoragePath")?.trim().orEmpty()
-            if (profileStoragePath.isNotBlank() && !profileStoragePath.startsWith("local:")) {
-                try {
-                    storage.reference.child(profileStoragePath).delete().await()
-                } catch (_: Exception) {
-                }
-            }
-
-            val myMembershipsSnap = try {
-                db.collection("team_memberships")
-                    .whereEqualTo("userId", uid)
-                    .get()
-                    .await()
-            } catch (e: Exception) {
-                logDebugWarn("Repository", "Could not pre-query memberships before account delete", e)
-                null
-            }
-
-            val affectedTeamIds = myMembershipsSnap?.documents
-                ?.filter { UserStatus.isActive(it.getString("status")) }
-                ?.mapNotNull { it.getString("teamId")?.trim()?.takeIf { id -> id.isNotBlank() } }
-                ?.toMutableSet()
-                ?: mutableSetOf()
-            if (affectedTeamIds.contains(PLATFORM_MAIN_TEAM_ID) || myMembershipsSnap == null) {
-                affectedTeamIds.add(PLATFORM_MAIN_TEAM_ID)
-            }
-            for (tId in affectedTeamIds) {
-                syncTeamMemberCount(tId, excludeUserId = uid)
-            }
-
             suspend fun deleteQueryInBatches(querySnap: com.google.firebase.firestore.QuerySnapshot) {
                 if (!querySnap.isEmpty) {
                     querySnap.documents.chunked(450).forEach { chunk ->
@@ -3481,53 +3543,118 @@ class BlackseaRepository(val db: FirebaseFirestore) {
                 }
             }
 
-            try {
-                deleteQueryInBatches(
-                    db.collection("notifications").whereEqualTo("recipientUserId", uid).get().await()
-                )
-            } catch (cleanupEx: Exception) {
-                logDebugWarn("Repository", "Self notification cleanup skipped", cleanupEx)
-            }
-
-            try {
-                deleteQueryInBatches(
-                    db.collection("legal_consents").whereEqualTo("userId", uid).get().await()
-                )
-            } catch (consentCleanupEx: Exception) {
-                logDebugWarn("Repository", "Legal consent cleanup skipped", consentCleanupEx)
-            }
-
-            try {
-                deleteQueryInBatches(
-                    db.collection("support_tickets").whereEqualTo("userId", uid).get().await()
-                )
-            } catch (ticketCleanupEx: Exception) {
-                logDebugWarn("Repository", "Support ticket cleanup skipped", ticketCleanupEx)
-            }
-
-            try {
-                deleteQueryInBatches(
-                    db.collection("team_reopen_watchers").whereEqualTo("userId", uid).get().await()
-                )
-            } catch (watchCleanupEx: Exception) {
-                logDebugWarn("Repository", "Reopen watcher cleanup skipped", watchCleanupEx)
-            }
-
-            try {
-                val fcmTokensSnap = db.collection("users").document(uid).collection("fcm_tokens").get().await()
-                deleteQueryInBatches(fcmTokensSnap)
-                safeContextOrNull?.getSharedPreferences("bsr_fcm_prefs", Context.MODE_PRIVATE)
-                    ?.edit()?.clear()?.apply()
-            } catch (fcmCleanupEx: Exception) {
-                logDebugWarn("Repository", "FCM token cleanup before delete skipped", fcmCleanupEx)
-            }
-
-            try {
-                if (myMembershipsSnap != null) {
-                    deleteQueryInBatches(myMembershipsSnap)
+            // Fetch profile & memberships in parallel first, then run independent cleanups in parallel.
+            val (userDocSnap, myMembershipsSnap) = coroutineScope {
+                val userDef = async {
+                    try {
+                        db.collection("users").document(uid).get().await()
+                    } catch (_: Exception) {
+                        null
+                    }
                 }
-            } catch (memCleanupEx: Exception) {
-                logDebugWarn("Repository", "Self membership cleanup skipped", memCleanupEx)
+                val memDef = async {
+                    try {
+                        db.collection("team_memberships")
+                            .whereEqualTo("userId", uid)
+                            .get()
+                            .await()
+                    } catch (e: Exception) {
+                        logDebugWarn("Repository", "Could not pre-query memberships before account delete", e)
+                        null
+                    }
+                }
+                userDef.await() to memDef.await()
+            }
+
+            val profileStoragePath = userDocSnap?.getString("photoStoragePath")?.trim().orEmpty()
+            val affectedTeamIds = myMembershipsSnap?.documents
+                ?.filter { UserStatus.isActive(it.getString("status")) }
+                ?.mapNotNull { it.getString("teamId")?.trim()?.takeIf { id -> id.isNotBlank() } }
+                ?.toMutableSet()
+                ?: mutableSetOf()
+            if (affectedTeamIds.contains(PLATFORM_MAIN_TEAM_ID) || myMembershipsSnap == null) {
+                affectedTeamIds.add(PLATFORM_MAIN_TEAM_ID)
+            }
+
+            coroutineScope {
+                val tasks = mutableListOf(
+                    async {
+                        if (profileStoragePath.isNotBlank() && !profileStoragePath.startsWith("local:")) {
+                            try {
+                                storage.reference.child(profileStoragePath).delete().await()
+                            } catch (_: Exception) {
+                            }
+                        }
+                    },
+                    async {
+                        try {
+                            deleteQueryInBatches(
+                                db.collection("notifications").whereEqualTo("recipientUserId", uid).get().await()
+                            )
+                        } catch (cleanupEx: Exception) {
+                            logDebugWarn("Repository", "Self notification cleanup skipped", cleanupEx)
+                        }
+                    },
+                    async {
+                        try {
+                            deleteQueryInBatches(
+                                db.collection("legal_consents").whereEqualTo("userId", uid).get().await()
+                            )
+                        } catch (consentCleanupEx: Exception) {
+                            logDebugWarn("Repository", "Legal consent cleanup skipped", consentCleanupEx)
+                        }
+                    },
+                    async {
+                        try {
+                            deleteQueryInBatches(
+                                db.collection("support_tickets").whereEqualTo("userId", uid).get().await()
+                            )
+                        } catch (ticketCleanupEx: Exception) {
+                            logDebugWarn("Repository", "Support ticket cleanup skipped", ticketCleanupEx)
+                        }
+                    },
+                    async {
+                        try {
+                            deleteQueryInBatches(
+                                db.collection("team_reopen_watchers").whereEqualTo("userId", uid).get().await()
+                            )
+                        } catch (watchCleanupEx: Exception) {
+                            logDebugWarn("Repository", "Reopen watcher cleanup skipped", watchCleanupEx)
+                        }
+                    },
+                    async {
+                        try {
+                            deleteQueryInBatches(
+                                db.collection("team_invites").whereEqualTo("invitedUserId", uid).get().await()
+                            )
+                        } catch (inviteCleanupEx: Exception) {
+                            logDebugWarn("Repository", "Team invite cleanup skipped", inviteCleanupEx)
+                        }
+                    },
+                    async {
+                        try {
+                            val fcmTokensSnap = db.collection("users").document(uid).collection("fcm_tokens").get().await()
+                            deleteQueryInBatches(fcmTokensSnap)
+                            safeContextOrNull?.getSharedPreferences("bsr_fcm_prefs", Context.MODE_PRIVATE)
+                                ?.edit()?.clear()?.apply()
+                        } catch (fcmCleanupEx: Exception) {
+                            logDebugWarn("Repository", "FCM token cleanup before delete skipped", fcmCleanupEx)
+                        }
+                    },
+                    async {
+                        try {
+                            for (tId in affectedTeamIds) {
+                                syncTeamMemberCount(tId, excludeUserId = uid)
+                            }
+                            if (myMembershipsSnap != null) {
+                                deleteQueryInBatches(myMembershipsSnap)
+                            }
+                        } catch (memCleanupEx: Exception) {
+                            logDebugWarn("Repository", "Self membership cleanup skipped", memCleanupEx)
+                        }
+                    }
+                )
+                tasks.awaitAll()
             }
 
             db.collection("users").document(uid).delete().await()
@@ -3919,7 +4046,10 @@ class BlackseaRepository(val db: FirebaseFirestore) {
     // ROOMS (TEAM SCOPED)
     // ==========================================
 
-    suspend fun ensureDefaultRoomsExist(teamId: String = PLATFORM_MAIN_TEAM_ID) {
+    suspend fun ensureDefaultRoomsExist(
+        teamId: String = PLATFORM_MAIN_TEAM_ID,
+        skipExistenceCheck: Boolean = false
+    ) {
         val cleanTeamId = teamId.ifBlank { PLATFORM_MAIN_TEAM_ID }
         val defaultRooms = listOf(
             ChatRoom(
@@ -3953,27 +4083,40 @@ class BlackseaRepository(val db: FirebaseFirestore) {
         )
 
         val col = roomsCollection(cleanTeamId)
-        for (room in defaultRooms) {
-            val docRef = col.document(room.roomId)
-            try {
-                val snapshot = try { docRef.get().await() } catch (_: Exception) { null }
-                if (snapshot == null || !snapshot.exists()) {
-                    docRef.set(
-                        mapOf(
-                            "roomId" to room.roomId,
-                            "teamId" to cleanTeamId,
-                            "name" to room.name,
-                            "description" to room.description,
-                            "allowedTeam" to room.allowedTeam,
-                            "createdAt" to FieldValue.serverTimestamp(),
-                            "updatedAt" to FieldValue.serverTimestamp()
-                        ),
-                        SetOptions.merge()
-                    ).await()
-                }
-            } catch (e: Exception) {
-                handleFirestoreError(e, OperationType.WRITE, "${workspacePathPrefix(cleanTeamId)}rooms/${room.roomId}")
+        val missingRooms = if (skipExistenceCheck) {
+            defaultRooms
+        } else {
+            val existingIds = try {
+                col.get().await().documents.mapTo(mutableSetOf()) { it.id }
+            } catch (_: Exception) {
+                emptySet()
             }
+            defaultRooms.filter { it.roomId !in existingIds }
+        }
+        if (missingRooms.isEmpty()) return
+
+        try {
+            val batch = db.batch()
+            missingRooms.forEach { room ->
+                batch.set(
+                    col.document(room.roomId),
+                    mapOf(
+                        "roomId" to room.roomId,
+                        "teamId" to cleanTeamId,
+                        "name" to room.name,
+                        "description" to room.description,
+                        "allowedTeam" to room.allowedTeam,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    ),
+                    SetOptions.merge()
+                )
+            }
+            batch.commit().await()
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, "${workspacePathPrefix(cleanTeamId)}rooms")
         }
     }
 
