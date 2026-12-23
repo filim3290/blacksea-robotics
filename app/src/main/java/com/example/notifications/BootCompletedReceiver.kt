@@ -22,12 +22,11 @@ class BootCompletedReceiver : BroadcastReceiver() {
             try {
                 com.example.accounts.MultiAccountManager.ensureInitialized(ctx)
                 TeamNotificationDispatcher.ensureNotificationChannels(ctx)
-                PersistentNotificationService.ensureServiceChannel(ctx)
+                TeamNotificationDispatcher.cleanupLegacyRealtimeSyncArtifacts(ctx)
                 if (com.example.accounts.MultiAccountManager.getSignedInAccountsWithUsers(ctx).isNotEmpty()) {
                     BackgroundNotificationWorker.schedulePeriodicSync(ctx)
                     BackgroundNotificationWorker.triggerImmediateSync(ctx)
                     RealtimeNotificationService.startIfEnabled(ctx)
-                    PersistentNotificationService.start(ctx)
                 }
             } catch (e: Exception) {
                 logDebugWarn("BootCompletedReceiver", "Failed to resume background sync after $action", e)

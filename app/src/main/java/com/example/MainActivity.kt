@@ -68,10 +68,10 @@ import com.example.data.RecentLoginRequiredException
 import com.example.data.UserProfileLoadState
 import com.example.model.UserStatus
 import com.example.notifications.BackgroundNotificationWorker
-import com.example.notifications.PersistentNotificationService
 import com.example.notifications.RealtimeNotificationService
 import com.example.notifications.TeamNotificationDispatcher
 import com.example.ui.MainScreen
+import com.example.ui.screens.AccountSwitchOverlay
 import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.BlackseaSplashScreen
 import com.example.ui.screens.findActivity
@@ -201,6 +201,8 @@ fun AppContent(
     val managedActiveUid by com.example.accounts.MultiAccountManager.activeUid.collectAsState()
     val unreadByUid by com.example.accounts.MultiAccountManager.unreadByUid.collectAsState()
     var showAccountSwitcherSheet by remember { mutableStateOf(false) }
+    var switchingTargetAccount by remember { mutableStateOf<com.example.accounts.SavedAccount?>(null) }
+    var switchOverlayNonce by remember { mutableStateOf(0L) }
 
     val activeUser = remember(managedActiveUid, savedAccounts) {
         if (!managedActiveUid.isNullOrBlank()) {
@@ -281,7 +283,6 @@ fun AppContent(
             BackgroundNotificationWorker.schedulePeriodicSync(context)
             BackgroundNotificationWorker.triggerImmediateSync(context)
             RealtimeNotificationService.startIfEnabled(context)
-            PersistentNotificationService.start(context)
         } else {
             val enabled = NotificationManagerCompat.from(context).areNotificationsEnabled()
             if (!enabled) {
@@ -292,6 +293,12 @@ fun AppContent(
 
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
+
+    fun showSwitchLoadingFor(account: com.example.accounts.SavedAccount?) {
+        if (account == null) return
+        switchOverlayNonce++
+        switchingTargetAccount = account
+    }
 
     fun quickSwitchToNextAccount() {
         val currentActiveUid = managedActiveUid ?: currentUser?.uid
@@ -305,13 +312,12 @@ fun AppContent(
             return
         }
         if (com.example.accounts.MultiAccountManager.switchActiveAccount(context, targetAccount.uid)) {
+            showSwitchLoadingFor(targetAccount)
             val switchedUser = com.example.accounts.MultiAccountManager.getFirebaseUserForUid(context, targetAccount.uid)
             currentUser = switchedUser
             isAuthCompleted = switchedUser != null
             TeamNotificationDispatcher.setAppForeground(context, targetAccount.uid, true)
             RealtimeNotificationService.startIfEnabled(context)
-            PersistentNotificationService.start(context)
-            Toast.makeText(context, "${targetAccount.shortLabel()} hesabına geçildi.", Toast.LENGTH_SHORT).show()
         } else {
             showAccountSwitcherSheet = true
         }
@@ -342,7 +348,6 @@ fun AppContent(
                 } else {
                     BackgroundNotificationWorker.cancelPeriodicSync(context)
                     RealtimeNotificationService.stop(context)
-                    PersistentNotificationService.stop(context)
                     try {
                         CredentialManager.create(context).clearCredentialState(ClearCredentialStateRequest())
                     } catch (_: Exception) {
@@ -445,10 +450,7 @@ fun AppContent(
                 currentUser = switchedUser
                 isAuthCompleted = switchedUser != null
                 TeamNotificationDispatcher.setAppForeground(context, targetUid, true)
-                PersistentNotificationService.start(context)
-                com.example.accounts.MultiAccountManager.getAccount(targetUid)?.let { acct ->
-                    Toast.makeText(context, "${acct.shortLabel()} hesabına geçildi.", Toast.LENGTH_SHORT).show()
-                }
+                showSwitchLoadingFor(com.example.accounts.MultiAccountManager.getAccount(targetUid))
             }
         }
         if (event.openUpdateDialog) {
@@ -602,7 +604,6 @@ fun AppContent(
                     } else {
                         BackgroundNotificationWorker.cancelPeriodicSync(context)
                         RealtimeNotificationService.stop(context)
-                        PersistentNotificationService.stop(context)
                         currentUser = null
                         isAuthCompleted = false
                     }
@@ -625,7 +626,6 @@ fun AppContent(
                 )
                 BackgroundNotificationWorker.schedulePeriodicSync(context)
                 RealtimeNotificationService.startIfEnabled(context)
-                PersistentNotificationService.start(context)
                 try {
                     if (isPlatformAdmin) {
                         activeRepository.removeFounderAutoBsrMembershipIfNeeded(authenticatedUid)
@@ -655,7 +655,6 @@ fun AppContent(
         val uid = authenticatedUid ?: return@LaunchedEffect
         if (uid.isBlank()) return@LaunchedEffect
         RealtimeNotificationService.startIfEnabled(context)
-        PersistentNotificationService.start(context)
         activeRepository.registerFcmToken(
             context = context,
             appVersionName = updateManager.getCurrentVersionName(),
@@ -672,14 +671,12 @@ fun AppContent(
             if (event == Lifecycle.Event.ON_RESUME) {
                 TeamNotificationDispatcher.setAppForeground(context, currentUser?.uid, true)
                 RealtimeNotificationService.startIfEnabled(context)
-                PersistentNotificationService.start(context)
                 scope.launch {
                     performUpdateCheckAndNotify(forceRefresh = true, notifyOs = true)
                 }
             } else if (event == Lifecycle.Event.ON_STOP) {
                 TeamNotificationDispatcher.setAppForeground(context, currentUser?.uid, false)
                 RealtimeNotificationService.startIfEnabled(context)
-                PersistentNotificationService.start(context)
                 BackgroundNotificationWorker.schedulePeriodicSync(context)
                 BackgroundNotificationWorker.triggerImmediateSync(context)
             }
@@ -869,21 +866,21 @@ fun AppContent(
             onDismiss = { showAccountSwitcherSheet = false },
             onSwitchAccount = { targetUid ->
                 if (com.example.accounts.MultiAccountManager.switchActiveAccount(context, targetUid)) {
+                    showSwitchLoadingFor(com.example.accounts.MultiAccountManager.getAccount(targetUid))
                     val switchedUser = com.example.accounts.MultiAccountManager.getFirebaseUserForUid(context, targetUid)
                     currentUser = switchedUser
                     isAuthCompleted = switchedUser != null
                     TeamNotificationDispatcher.setAppForeground(context, targetUid, true)
                     RealtimeNotificationService.startIfEnabled(context)
-                    PersistentNotificationService.start(context)
                 }
             },
             onAccountAdded = { addedAccount ->
+                showSwitchLoadingFor(addedAccount)
                 val newUser = com.example.accounts.MultiAccountManager.getFirebaseUserForUid(context, addedAccount.uid)
                 currentUser = newUser
                 isAuthCompleted = newUser != null
                 TeamNotificationDispatcher.setAppForeground(context, addedAccount.uid, true)
                 RealtimeNotificationService.startIfEnabled(context)
-                PersistentNotificationService.start(context)
                 BackgroundNotificationWorker.schedulePeriodicSync(context)
                 BackgroundNotificationWorker.triggerImmediateSync(context)
                 scope.launch {
@@ -905,15 +902,14 @@ fun AppContent(
                     if (nextActiveUid == null) {
                         BackgroundNotificationWorker.cancelPeriodicSync(context)
                         RealtimeNotificationService.stop(context)
-                        PersistentNotificationService.stop(context)
                         currentUser = null
                         isAuthCompleted = false
                         showAccountSwitcherSheet = false
                     } else if (nextActiveUid != currentUser?.uid) {
+                        showSwitchLoadingFor(com.example.accounts.MultiAccountManager.getAccount(nextActiveUid))
                         currentUser = com.example.accounts.MultiAccountManager.getFirebaseUserForUid(context, nextActiveUid)
                         isAuthCompleted = currentUser != null
                         TeamNotificationDispatcher.setAppForeground(context, nextActiveUid, true)
-                        PersistentNotificationService.start(context)
                     }
                     Toast.makeText(context, "${targetAccount.shortLabel()} hesabı kaldırıldı.", Toast.LENGTH_SHORT).show()
                 }
@@ -964,7 +960,6 @@ fun AppContent(
                     if (isAuthCompleted) {
                         TeamNotificationDispatcher.setAppForeground(context, currentUser?.uid, true)
                         RealtimeNotificationService.startIfEnabled(context)
-                        PersistentNotificationService.start(context)
                         BackgroundNotificationWorker.schedulePeriodicSync(context)
                     }
                 }
@@ -994,17 +989,13 @@ fun AppContent(
                                 unregisterFcm = true
                             )
                             if (nextActiveUid != null) {
+                                showSwitchLoadingFor(com.example.accounts.MultiAccountManager.getAccount(nextActiveUid))
                                 currentUser = com.example.accounts.MultiAccountManager.getFirebaseUserForUid(context, nextActiveUid)
                                 isAuthCompleted = currentUser != null
                                 TeamNotificationDispatcher.setAppForeground(context, nextActiveUid, true)
-                                PersistentNotificationService.start(context)
-                                com.example.accounts.MultiAccountManager.getAccount(nextActiveUid)?.let { nextAcct ->
-                                    Toast.makeText(context, "${nextAcct.shortLabel()} hesabına geçildi.", Toast.LENGTH_SHORT).show()
-                                }
                             } else {
                                 BackgroundNotificationWorker.cancelPeriodicSync(context)
                                 RealtimeNotificationService.stop(context)
-                                PersistentNotificationService.stop(context)
                                 try {
                                     CredentialManager.create(context).clearCredentialState(ClearCredentialStateRequest())
                                 } catch (_: Exception) {
@@ -1024,14 +1015,13 @@ fun AppContent(
                                 unregisterFcm = false
                             )
                             if (nextActiveUid != null) {
+                                showSwitchLoadingFor(com.example.accounts.MultiAccountManager.getAccount(nextActiveUid))
                                 currentUser = com.example.accounts.MultiAccountManager.getFirebaseUserForUid(context, nextActiveUid)
                                 isAuthCompleted = currentUser != null
                                 TeamNotificationDispatcher.setAppForeground(context, nextActiveUid, true)
-                                PersistentNotificationService.start(context)
                             } else {
                                 BackgroundNotificationWorker.cancelPeriodicSync(context)
                                 RealtimeNotificationService.stop(context)
-                                PersistentNotificationService.stop(context)
                                 try {
                                     CredentialManager.create(context).clearCredentialState(ClearCredentialStateRequest())
                                 } catch (_: Exception) {
@@ -1045,6 +1035,12 @@ fun AppContent(
                 )
             }
         }
+
+        AccountSwitchOverlay(
+            targetAccount = switchingTargetAccount,
+            switchNonce = switchOverlayNonce,
+            onFinished = { switchingTargetAccount = null }
+        )
 
         AnimatedVisibility(
             visible = showSplash,

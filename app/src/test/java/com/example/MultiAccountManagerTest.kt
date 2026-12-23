@@ -181,17 +181,19 @@ class MultiAccountManagerTest {
     }
 
     @Test
-    fun persistentServiceChannelIsCreatedQuietlyWithoutDisturbingLegacyCleanup() {
+    fun persistentServiceChannelIsRemovedByCleanupSoNoOngoingNotificationShows() {
         val ctx = RuntimeEnvironment.getApplication()
-        com.example.notifications.PersistentNotificationService.ensureServiceChannel(ctx)
-        TeamNotificationDispatcher.ensureNotificationChannels(ctx)
         val nm = ctx.getSystemService(android.app.NotificationManager::class.java)!!
-        val serviceChannel = nm.getNotificationChannel(
-            com.example.notifications.PersistentNotificationService.CHANNEL_PERSISTENT_SYNC
+        nm.createNotificationChannel(
+            android.app.NotificationChannel(
+                "bsr_persistent_sync_v2",
+                "Old Persistent Sync",
+                android.app.NotificationManager.IMPORTANCE_MIN
+            )
         )
-        assertTrue(serviceChannel != null)
-        assertEquals(android.app.NotificationManager.IMPORTANCE_MIN, serviceChannel!!.importance)
-        assertNull(serviceChannel.sound)
-        assertFalse(serviceChannel.canShowBadge())
+        TeamNotificationDispatcher.ensureNotificationChannels(ctx)
+        TeamNotificationDispatcher.cleanupLegacyRealtimeSyncArtifacts(ctx)
+        assertNull(nm.getNotificationChannel("bsr_persistent_sync_v2"))
+        assertNull(nm.getNotificationChannel(TeamNotificationDispatcher.CHANNEL_BACKGROUND_SERVICE))
     }
 }

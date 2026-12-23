@@ -44,10 +44,12 @@ object TeamNotificationDispatcher {
     const val CHANNEL_BACKGROUND_SERVICE = "bsr_background_listener_v1"
 
     private const val LEGACY_CHANNEL_REALTIME_SYNC = "bsr_realtime_sync"
+    private const val LEGACY_CHANNEL_PERSISTENT_SYNC = "bsr_persistent_sync_v2"
     private const val LEGACY_CHANNEL_MESSAGES_SILENT = "bsr_chat_messages_silent"
     private const val LEGACY_CHANNEL_MESSAGES_V2 = "bsr_chat_messages_v2"
     private const val LEGACY_PREF_REALTIME_SYNC_ENABLED = "realtime_sync_opt_in"
     private const val LEGACY_FOREGROUND_SYNC_NOTIFICATION_ID = 1099
+    private const val LEGACY_PERSISTENT_SYNC_NOTIFICATION_ID = 1097
     const val BACKGROUND_SERVICE_NOTIFICATION_ID = 1098
     private const val PENDING_MSG_PREFIX = "pending_msg_count_"
     private const val UPDATE_NOTIFICATION_ID = 1001
@@ -180,9 +182,11 @@ object TeamNotificationDispatcher {
         try {
             val nm = appCtx.getSystemService(NotificationManager::class.java)
             nm?.cancel(LEGACY_FOREGROUND_SYNC_NOTIFICATION_ID)
+            nm?.cancel(LEGACY_PERSISTENT_SYNC_NOTIFICATION_ID)
             nm?.cancel(BACKGROUND_SERVICE_NOTIFICATION_ID)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 nm?.deleteNotificationChannel(LEGACY_CHANNEL_REALTIME_SYNC)
+                nm?.deleteNotificationChannel(LEGACY_CHANNEL_PERSISTENT_SYNC)
                 nm?.deleteNotificationChannel(CHANNEL_BACKGROUND_SERVICE)
             }
         } catch (_: Exception) {
@@ -285,6 +289,7 @@ object TeamNotificationDispatcher {
             notificationManager.createNotificationChannel(updatesChannel)
             notificationManager.deleteNotificationChannel(CHANNEL_BACKGROUND_SERVICE)
             notificationManager.deleteNotificationChannel(LEGACY_CHANNEL_REALTIME_SYNC)
+            notificationManager.deleteNotificationChannel(LEGACY_CHANNEL_PERSISTENT_SYNC)
             notificationManager.deleteNotificationChannel(LEGACY_CHANNEL_MESSAGES_SILENT)
             notificationManager.deleteNotificationChannel(LEGACY_CHANNEL_MESSAGES_V2)
         }
