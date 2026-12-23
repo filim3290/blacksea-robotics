@@ -294,6 +294,12 @@ class CommunityAndBackupTest {
         assertNotNull(resolvedBoy)
         assertEquals(com.example.ui.components.AvatarGender.BOY, resolvedBoy?.gender)
 
+        val resolvedDev = com.example.ui.components.PresetAvatars.resolve(
+            com.example.ui.components.PresetAvatars.DEVELOPER_KEY
+        )
+        assertNotNull(resolvedDev)
+        assertEquals("Geliştirici", resolvedDev?.label)
+
         assertNull(com.example.ui.components.PresetAvatars.resolve("https://example.com/photo.jpg"))
         assertNull(com.example.ui.components.PresetAvatars.resolve(""))
     }

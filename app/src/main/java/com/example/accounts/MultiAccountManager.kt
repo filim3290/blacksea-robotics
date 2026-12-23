@@ -597,6 +597,51 @@ object MultiAccountManager {
         return nextActive
     }
 
+    /**
+     * Synchronizes the current (or refreshed) device FCM token across EVERY signed-in
+     * account saved on this device so inactive accounts continue receiving instant pushes.
+     */
+    suspend fun syncFcmTokenForAllAccounts(
+        context: Context,
+        explicitToken: String? = null,
+        appVersionName: String = "",
+        appVersionCode: Int = 0
+    ): Int {
+        ensureInitialized(context)
+        val appCtx = context.applicationContext
+        val accounts = getSignedInAccountsWithUsers(appCtx)
+        if (accounts.isEmpty()) return 0
+
+        val sharedToken = explicitToken?.trim()?.takeIf { it.length >= 20 } ?: try {
+            com.google.firebase.messaging.FirebaseMessaging.getInstance().token.await().trim()
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            logDebugWarn(TAG, "Unable to retrieve device FCM token for multi-account sync", e)
+            ""
+        }
+        if (sharedToken.length < 20) return 0
+
+        var synced = 0
+        for ((acct, _) in accounts) {
+            try {
+                val repo = getRepositoryForUid(appCtx, acct.uid) ?: continue
+                repo.registerFcmToken(
+                    context = appCtx,
+                    explicitToken = sharedToken,
+                    appVersionName = appVersionName,
+                    appVersionCode = appVersionCode
+                )
+                synced++
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                logDebugWarn(TAG, "Failed syncing FCM token for account ${acct.uid}", e)
+            }
+        }
+        return synced
+    }
+
     fun updateAccountProfileMetadata(
         context: Context,
         uid: String,

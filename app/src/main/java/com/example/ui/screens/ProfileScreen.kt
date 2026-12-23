@@ -1,6 +1,9 @@
 package com.example.ui.screens
 
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -1070,9 +1073,52 @@ fun ProfileScreen(
 
 
     if (showAvatarPickerDialog && repository != null && currentUserProfile != null) {
+        val isDeveloperAccount = currentUserProfile.email.trim()
+            .equals(com.example.model.PLATFORM_FOUNDER_EMAIL, ignoreCase = true) ||
+            repository.currentAuthUser?.email?.trim()
+                .equals(com.example.model.PLATFORM_FOUNDER_EMAIL, ignoreCase = true)
+
+        val galleryPickerLauncher = rememberLauncherForActivityResult(
+            contract = ActivityResultContracts.PickVisualMedia()
+        ) { selectedUri ->
+            if (selectedUri == null) return@rememberLauncherForActivityResult
+            isSavingAvatar = true
+            scope.launch {
+                val res = repository.uploadDeveloperAvatar(context, currentUid, selectedUri)
+                isSavingAvatar = false
+                if (res.isSuccess) {
+                    val newUrl = res.getOrNull().orEmpty()
+                    com.example.accounts.MultiAccountManager.updateAccountProfileMetadata(
+                        context = context,
+                        uid = currentUid,
+                        displayName = currentUserProfile.getFullName(),
+                        username = currentUserProfile.username,
+                        photoUrl = newUrl,
+                        email = currentUserProfile.email
+                    )
+                    showAvatarPickerDialog = false
+                    Toast.makeText(context, "Profil resmi galeriden güncellendi.", Toast.LENGTH_SHORT).show()
+                } else {
+                    Toast.makeText(
+                        context,
+                        sanitizeUserErrorMessage(res.exceptionOrNull(), "Görsel yüklenemedi. Lütfen tekrar deneyin."),
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            }
+        }
+
         AvatarPickerDialog(
             currentPhotoUrl = currentUserProfile.photoUrl,
             isSaving = isSavingAvatar,
+            isDeveloperAccount = isDeveloperAccount,
+            onPickFromGallery = if (isDeveloperAccount) {
+                {
+                    galleryPickerLauncher.launch(
+                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                    )
+                }
+            } else null,
             onDismiss = { showAvatarPickerDialog = false },
             onSelectAndSave = { chosenKey ->
                 isSavingAvatar = true
@@ -1080,6 +1126,14 @@ fun ProfileScreen(
                     val res = repository.updateOwnAvatar(currentUid, chosenKey)
                     isSavingAvatar = false
                     if (res.isSuccess) {
+                        com.example.accounts.MultiAccountManager.updateAccountProfileMetadata(
+                            context = context,
+                            uid = currentUid,
+                            displayName = currentUserProfile.getFullName(),
+                            username = currentUserProfile.username,
+                            photoUrl = chosenKey,
+                            email = currentUserProfile.email
+                        )
                         showAvatarPickerDialog = false
                         val msg = if (chosenKey.isBlank()) "Profil resmi kaldırıldı." else "Profil resmi güncellendi."
                         Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()

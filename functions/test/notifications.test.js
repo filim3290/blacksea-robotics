@@ -20,7 +20,10 @@ if (fs.existsSync(libPath)) {
 
 const {
   resolveTeamNotificationRecipients,
+  groupTokensByToken,
+  buildFcmDataForTargetUids,
   buildNotificationDataPayload,
+  shouldSendAppUpdatePush,
   isInvalidFcmErrorCode,
   evaluateScheduledReminders
 } = notificationPlannerModule;
@@ -172,3 +175,85 @@ test("evaluateScheduledReminders detects due-soon tasks, overdue tasks, calendar
   assert.ok(candidates.some((c) => c.type === "calendar" && c.recipientUserId === "all"));
   assert.ok(candidates.some((c) => c.type === "competition"));
 });
+
+test("resolveTeamNotificationRecipients filters message rooms when targetSubTeam is blank and excludes new_member target", () => {
+  const memberships = [
+    { userId: "u_sw", teamId: "team_a", subTeam: "Yazılım Ekibi", role: "Takım Üyesi", status: "active", isTeamAdmin: false },
+    { userId: "u_mech", teamId: "team_a", subTeam: "Mekanik Ekibi", role: "Takım Üyesi", status: "active", isTeamAdmin: false },
+    { userId: "u_mgr", teamId: "team_a", subTeam: "Genel Yönetim", role: "Takım Kaptanı", status: "active", isTeamAdmin: true }
+  ];
+
+  const swRoom = resolveTeamNotificationRecipients(
+    {
+      id: "m_sw",
+      teamId: "team_a",
+      type: "message",
+      roomId: "software",
+      recipientUserId: "all",
+      actorId: "u_mech"
+    },
+    memberships
+  );
+  assert.deepEqual(swRoom.sort(), ["u_mgr", "u_sw"]);
+
+  const joined = resolveTeamNotificationRecipients(
+    {
+      id: "nm_1",
+      teamId: "team_a",
+      type: "new_member",
+      targetId: "u_sw",
+      recipientUserId: "all",
+      actorId: "u_mgr"
+    },
+    memberships
+  );
+  assert.deepEqual(joined, ["u_mech"]);
+});
+
+test("groupTokensByToken preserves all UIDs sharing a physical device token and builds target_uids payload", () => {
+  const shared = "fcm_token_device_1234567890_shared";
+  const other = "fcm_token_device_0987654321_other";
+  const groups = groupTokensByToken([
+    { uid: "u_1", tokenDocId: "dev_a", token: shared },
+    { uid: "u_2", tokenDocId: "dev_a", token: shared },
+    { uid: "u_3", tokenDocId: "dev_b", token: other }
+  ]);
+
+  assert.equal(groups.length, 2);
+  assert.deepEqual(groups[0].targetUids, ["u_1", "u_2"]);
+  assert.equal(groups[0].refs.length, 2);
+
+  const sharedData = buildFcmDataForTargetUids(
+    buildNotificationDataPayload({ id: "n1", teamId: "team_a", type: "message", roomId: "general", title: "Test", message: "Selam" }),
+    groups[0].targetUids,
+    "bsr_chat_messages_v3"
+  );
+  assert.equal(sharedData.target_uid, "");
+  assert.equal(sharedData.target_uids, "u_1,u_2");
+  assert.equal(sharedData.notif_room_id, "general");
+
+  const singleData = buildFcmDataForTargetUids(
+    buildNotificationDataPayload({ id: "n2", teamId: "team_a", type: "message", roomId: "software", title: "Test", message: "Hi" }),
+    groups[1].targetUids,
+    "bsr_chat_messages_v3"
+  );
+  assert.equal(singleData.target_uid, "u_3");
+  assert.equal(singleData.target_uids, "u_3");
+});
+
+test("shouldSendAppUpdatePush triggers only when versionCode or versionName advances with https APK URL", () => {
+  assert.equal(
+    shouldSendAppUpdatePush(
+      { versionCode: 13, versionName: "1.0.12", apkDownloadUrl: "https://example.com/a.apk" },
+      { versionCode: 13, versionName: "1.0.12", apkDownloadUrl: "https://example.com/a.apk" }
+    ).shouldSend,
+    false
+  );
+  const next = shouldSendAppUpdatePush(
+    { versionCode: 13, versionName: "1.0.12", apkDownloadUrl: "https://example.com/a.apk" },
+    { versionCode: 14, versionName: "1.0.13", apkDownloadUrl: "https://example.com/b.apk" }
+  );
+  assert.equal(next.shouldSend, true);
+  assert.equal(next.dedupeKey, "app_update_14_1.0.13");
+});
+

@@ -19,11 +19,32 @@ export interface NotificationRecord {
   title?: string;
   message?: string;
   type?: string;
+  targetId?: string;
   roomId?: string;
   targetSubTeam?: string;
   recipientUserId?: string;
   actorId?: string;
   createdAtMs?: number;
+}
+
+export interface TokenEntry {
+  uid: string;
+  tokenDocId: string;
+  token: string;
+}
+
+export interface GroupedTokenEntry {
+  token: string;
+  targetUids: string[];
+  refs: Array<{ uid: string; tokenDocId: string }>;
+}
+
+export interface AppUpdateDocLike {
+  versionCode?: number;
+  versionName?: string;
+  tagName?: string;
+  title?: string;
+  apkDownloadUrl?: string;
 }
 
 export interface ReminderTaskRecord {
@@ -107,6 +128,26 @@ export function isBroadcastSubTeam(subTeam: string | undefined): boolean {
   );
 }
 
+function isManagementSubTeam(subTeam: string | undefined): boolean {
+  const clean = normalizeSubTeam(subTeam);
+  return (
+    clean.includes("yönetim") ||
+    clean.includes("yonetim") ||
+    clean.includes("management")
+  );
+}
+
+function doesMemberMatchRoom(roomId: string | undefined, m: TeamMembershipRecord): boolean {
+  const room = normalizeSubTeam(roomId);
+  if (!room || room === "general" || room === "genel") return true;
+  if (isManagerMembership(m) || isManagementSubTeam(m.subTeam)) return true;
+  const sub = normalizeSubTeam(m.subTeam);
+  if (room === "software") return sub.includes("yazılım") || sub.includes("yazilim") || sub.includes("software");
+  if (room === "mechanic") return sub.includes("mekanik") || sub.includes("mechanic");
+  if (room === "pr") return sub.includes("pr") || sub.includes("medya") || sub.includes("sosyal");
+  return true;
+}
+
 /**
  * Resolves exact recipient UIDs strictly bounded to the notification's team memberships.
  * Cross-team delivery is never permitted unless notification teamId is "platform" / "platform_admin"
@@ -120,9 +161,10 @@ export function resolveTeamNotificationRecipients(
   const teamId = (notif.teamId ?? PLATFORM_MAIN_TEAM_ID).trim() || PLATFORM_MAIN_TEAM_ID;
   const recipient = (notif.recipientUserId ?? "all").trim() || "all";
   const actorId = (notif.actorId ?? "").trim();
+  const targetId = (notif.targetId ?? "").trim();
   const type = (notif.type ?? "info").trim().toLowerCase();
 
-  if (teamId === "platform_admin") {
+  if (teamId === "platform_admin" || recipient === "platform_admins") {
     return Array.from(new Set(platformAdminUids.filter((u) => u && u !== actorId)));
   }
 
@@ -149,27 +191,62 @@ export function resolveTeamNotificationRecipients(
 
   if (recipient !== "all") {
     if (recipient === actorId) return [];
-    // Approval / team status decision notifications can target a member whose membership is pending/revoked/just updated
     const allowPendingSelfDecision =
-      type === "approval" || type === "team_approval" || type === "support";
+      type === "approval" ||
+      type === "team_approval" ||
+      type === "member_approved" ||
+      type === "member_rejected" ||
+      type === "support" ||
+      type === "support_reply";
     const isKnownMember = sameTeamMembers.some(
       (m) => m.userId === recipient && (allowPendingSelfDecision || isActiveStatus(m.status))
     );
-    if (isKnownMember || (allowPendingSelfDecision && type === "support")) {
+    if (isKnownMember || (allowPendingSelfDecision && (type === "support" || type === "support_reply"))) {
       return [recipient];
     }
-    // Check if the user is a manager/active user in same team
     return activeMembers.some((m) => m.userId === recipient) ? [recipient] : [];
   }
 
   const targetSub = notif.targetSubTeam ?? "";
+  const isRoomScopedType = type === "message" || type === "mention" || type === "reply" || type === "file";
   const matched = activeMembers.filter((m) => {
     if (!m.userId || m.userId === actorId) return false;
-    if (isBroadcastSubTeam(targetSub)) return true;
-    return normalizeSubTeam(m.subTeam) === normalizeSubTeam(targetSub);
+    if (type === "new_member" && targetId && m.userId === targetId) return false;
+    if (!isBroadcastSubTeam(targetSub)) {
+      return normalizeSubTeam(m.subTeam) === normalizeSubTeam(targetSub);
+    }
+    if (isRoomScopedType && notif.roomId) {
+      return doesMemberMatchRoom(notif.roomId, m);
+    }
+    return true;
   });
 
   return Array.from(new Set(matched.map((m) => m.userId)));
+}
+
+/**
+ * Groups FCM token documents by physical device token while preserving ALL matching
+ * recipient UIDs sharing that device (Instagram-style multi-account push delivery).
+ */
+export function groupTokensByToken(entries: TokenEntry[]): GroupedTokenEntry[] {
+  const byToken = new Map<string, GroupedTokenEntry>();
+  for (const entry of entries) {
+    const cleanToken = (entry.token ?? "").trim();
+    const cleanUid = (entry.uid ?? "").trim();
+    if (!cleanUid || cleanToken.length < 20) continue;
+    let group = byToken.get(cleanToken);
+    if (!group) {
+      group = { token: cleanToken, targetUids: [], refs: [] };
+      byToken.set(cleanToken, group);
+    }
+    if (!group.targetUids.includes(cleanUid)) {
+      group.targetUids.push(cleanUid);
+    }
+    if (!group.refs.some((r) => r.uid === cleanUid && r.tokenDocId === entry.tokenDocId)) {
+      group.refs.push({ uid: cleanUid, tokenDocId: entry.tokenDocId });
+    }
+  }
+  return Array.from(byToken.values());
 }
 
 export function buildNotificationDataPayload(notif: NotificationRecord): Record<string, string> {
@@ -186,8 +263,8 @@ export function buildNotificationDataPayload(notif: NotificationRecord): Record<
   else if (type === "task") deepLinkTarget = "tasks";
   else if (type === "calendar" || type === "competition") deepLinkTarget = "calendar";
   else if (type === "inventory") deepLinkTarget = "inventory";
-  else if (type === "approval" || type === "team_approval") deepLinkTarget = "admin";
-  else if (type === "announcement") deepLinkTarget = "announcements";
+  else if (type === "approval" || type === "team_approval" || type === "member_pending") deepLinkTarget = "admin";
+  else if (type === "announcement" || type === "broadcast") deepLinkTarget = "announcements";
 
   return {
     notifId: String(notif.id || ""),
@@ -195,12 +272,56 @@ export function buildNotificationDataPayload(notif: NotificationRecord): Record<
     teamId,
     teamName: String(notif.teamName || ""),
     roomId,
+    targetId: String(notif.targetId || ""),
     targetSubTeam,
     title,
     body,
     deepLinkTarget,
     openUpdateDialog: type === "update" ? "true" : "false"
   };
+}
+
+export function buildFcmDataForTargetUids(
+  baseData: Record<string, string>,
+  targetUids: string[],
+  channelId: string
+): Record<string, string> {
+  const cleanUids = Array.from(new Set(targetUids.map((u) => u.trim()).filter(Boolean)));
+  return {
+    ...baseData,
+    notif_id: baseData.notifId,
+    notif_type: baseData.type,
+    notif_room_id: baseData.roomId,
+    notif_team_id: baseData.teamId,
+    channel_id: channelId,
+    target_uid: cleanUids.length === 1 ? cleanUids[0] : "",
+    target_uids: cleanUids.join(","),
+    open_update_dialog: baseData.openUpdateDialog
+  };
+}
+
+/**
+ * Determines whether a write to app_config/latest_update represents a genuinely new release
+ * that should trigger an instant FCM update notification.
+ */
+export function shouldSendAppUpdatePush(
+  before: AppUpdateDocLike | undefined,
+  after: AppUpdateDocLike | undefined
+): { shouldSend: boolean; dedupeKey: string; versionName: string; versionCode: number } {
+  const nextVersionName = String(after?.versionName ?? "").trim();
+  const nextVersionCode = Number(after?.versionCode ?? 0) || 0;
+  const nextUrl = String(after?.apkDownloadUrl ?? "").trim();
+  if (!nextVersionName || !nextUrl.startsWith("https://")) {
+    return { shouldSend: false, dedupeKey: "", versionName: nextVersionName, versionCode: nextVersionCode };
+  }
+  const prevVersionName = String(before?.versionName ?? "").trim();
+  const prevVersionCode = Number(before?.versionCode ?? 0) || 0;
+  const changed = nextVersionCode !== prevVersionCode || nextVersionName !== prevVersionName;
+  if (!changed) {
+    return { shouldSend: false, dedupeKey: "", versionName: nextVersionName, versionCode: nextVersionCode };
+  }
+  const dedupeKey = `app_update_${nextVersionCode}_${nextVersionName}`;
+  return { shouldSend: true, dedupeKey, versionName: nextVersionName, versionCode: nextVersionCode };
 }
 
 export function isInvalidFcmErrorCode(code: string | undefined): boolean {

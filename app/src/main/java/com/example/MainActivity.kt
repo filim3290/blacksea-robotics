@@ -150,21 +150,29 @@ class MainActivity : ComponentActivity() {
     private fun handleNotificationIntent(intent: Intent?) {
         if (intent == null) return
         val notifType = intent.getStringExtra(TeamNotificationDispatcher.EXTRA_NOTIF_TYPE)
+            ?: intent.getStringExtra("notif_type")
             ?: intent.getStringExtra("type")
             ?: ""
         val roomId = intent.getStringExtra(TeamNotificationDispatcher.EXTRA_NOTIF_ROOM_ID)
+            ?: intent.getStringExtra("notif_room_id")
             ?: intent.getStringExtra("roomId")
+            ?: intent.getStringExtra("targetRoomId")
             ?: ""
         val teamId = intent.getStringExtra(TeamNotificationDispatcher.EXTRA_NOTIF_TEAM_ID)
+            ?: intent.getStringExtra("notif_team_id")
             ?: intent.getStringExtra("teamId")
             ?: ""
-        val targetUid = intent.getStringExtra(TeamNotificationDispatcher.EXTRA_TARGET_UID)
+        val targetUidRaw = intent.getStringExtra(TeamNotificationDispatcher.EXTRA_TARGET_UID)
             ?: intent.getStringExtra("target_uid")
             ?: intent.getStringExtra("recipientUserId")
+            ?: intent.getStringExtra("target_uids")?.split(",")?.firstOrNull()?.trim()
             ?: ""
+        val targetUid = targetUidRaw.takeIf { it !in setOf("all", "managers", "platform_admins") }.orEmpty()
         val openUpdate = intent.getBooleanExtra(TeamNotificationDispatcher.EXTRA_OPEN_UPDATE_DIALOG, false) ||
             intent.getStringExtra(TeamNotificationDispatcher.EXTRA_OPEN_UPDATE_DIALOG).equals("true", ignoreCase = true) ||
-            intent.getStringExtra("openUpdateDialog").equals("true", ignoreCase = true)
+            intent.getStringExtra("open_update_dialog").equals("true", ignoreCase = true) ||
+            intent.getStringExtra("openUpdateDialog").equals("true", ignoreCase = true) ||
+            notifType.equals("update", ignoreCase = true)
         if (notifType.isNotBlank() || openUpdate) {
             pendingNavEvent.value = NotificationNavEvent(
                 type = notifType,
@@ -179,10 +187,16 @@ class MainActivity : ComponentActivity() {
             intent.removeExtra(TeamNotificationDispatcher.EXTRA_NOTIF_TEAM_ID)
             intent.removeExtra(TeamNotificationDispatcher.EXTRA_TARGET_UID)
             intent.removeExtra(TeamNotificationDispatcher.EXTRA_OPEN_UPDATE_DIALOG)
+            intent.removeExtra("notif_type")
+            intent.removeExtra("notif_room_id")
+            intent.removeExtra("notif_team_id")
+            intent.removeExtra("open_update_dialog")
             intent.removeExtra("type")
             intent.removeExtra("roomId")
+            intent.removeExtra("targetRoomId")
             intent.removeExtra("teamId")
             intent.removeExtra("target_uid")
+            intent.removeExtra("target_uids")
             intent.removeExtra("recipientUserId")
             intent.removeExtra("openUpdateDialog")
         }
@@ -628,6 +642,25 @@ fun AppContent(
                 RealtimeNotificationService.startIfEnabled(context)
                 try {
                     if (isPlatformAdmin) {
+                        val devAvatarPrefs = context.getSharedPreferences("bsr_dev_avatar_prefs", android.content.Context.MODE_PRIVATE)
+                        val seededKey = "dev_avatar_seeded_v1_$authenticatedUid"
+                        if (profile.email.trim().equals(com.example.model.PLATFORM_FOUNDER_EMAIL, ignoreCase = true) &&
+                            !devAvatarPrefs.getBoolean(seededKey, false)
+                        ) {
+                            val devKey = com.example.ui.components.PresetAvatars.DEVELOPER_KEY
+                            if (profile.photoUrl != devKey) {
+                                activeRepository.updateOwnAvatar(authenticatedUid, devKey)
+                                com.example.accounts.MultiAccountManager.updateAccountProfileMetadata(
+                                    context = context,
+                                    uid = authenticatedUid,
+                                    displayName = profile.getFullName(),
+                                    username = profile.username,
+                                    photoUrl = devKey,
+                                    email = profile.email
+                                )
+                            }
+                            devAvatarPrefs.edit().putBoolean(seededKey, true).apply()
+                        }
                         activeRepository.removeFounderAutoBsrMembershipIfNeeded(authenticatedUid)
                         activeRepository.ensureMainTeamExists()
                         activeRepository.ensureDefaultRoomsExist()
@@ -651,11 +684,11 @@ fun AppContent(
         }
     }
 
-    LaunchedEffect(authenticatedUid, permissionGrantCount, activeRepository) {
+    LaunchedEffect(authenticatedUid, savedAccounts.size, permissionGrantCount, activeRepository) {
         val uid = authenticatedUid ?: return@LaunchedEffect
         if (uid.isBlank()) return@LaunchedEffect
         RealtimeNotificationService.startIfEnabled(context)
-        activeRepository.registerFcmToken(
+        com.example.accounts.MultiAccountManager.syncFcmTokenForAllAccounts(
             context = context,
             appVersionName = updateManager.getCurrentVersionName(),
             appVersionCode = updateManager.getCurrentVersionCode()
@@ -884,12 +917,11 @@ fun AppContent(
                 BackgroundNotificationWorker.schedulePeriodicSync(context)
                 BackgroundNotificationWorker.triggerImmediateSync(context)
                 scope.launch {
-                    com.example.accounts.MultiAccountManager.getRepositoryForUid(context, addedAccount.uid)
-                        ?.registerFcmToken(
-                            context = context,
-                            appVersionName = updateManager.getCurrentVersionName(),
-                            appVersionCode = updateManager.getCurrentVersionCode()
-                        )
+                    com.example.accounts.MultiAccountManager.syncFcmTokenForAllAccounts(
+                        context = context,
+                        appVersionName = updateManager.getCurrentVersionName(),
+                        appVersionCode = updateManager.getCurrentVersionCode()
+                    )
                 }
             },
             onRemoveAccount = { targetAccount ->

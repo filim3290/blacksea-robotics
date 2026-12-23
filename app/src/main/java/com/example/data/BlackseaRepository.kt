@@ -1400,6 +1400,106 @@ class BlackseaRepository(
         }
     }
 
+    suspend fun uploadDeveloperAvatar(
+        context: Context,
+        userId: String,
+        imageUri: Uri
+    ): Result<String> = withContext(Dispatchers.IO) {
+        val cleanId = userId.trim()
+        if (cleanId.isBlank()) {
+            return@withContext Result.failure(IllegalArgumentException("Kullanıcı bulunamadı."))
+        }
+        val currentEmail = auth.currentUser?.email?.trim().orEmpty()
+        if (!currentEmail.equals(PLATFORM_FOUNDER_EMAIL, ignoreCase = true)) {
+            return@withContext Result.failure(IllegalStateException("Galeriden profil resmi ekleme yalnızca geliştirici hesabına açıktır."))
+        }
+
+        try {
+            val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            context.contentResolver.openInputStream(imageUri)?.use { stream ->
+                BitmapFactory.decodeStream(stream, null, boundsOpts)
+            }
+            val srcW = boundsOpts.outWidth
+            val srcH = boundsOpts.outHeight
+            if (srcW <= 0 || srcH <= 0) {
+                return@withContext Result.failure(IllegalArgumentException("Seçilen görsel okunamadı."))
+            }
+
+            var sampleSize = 1
+            while ((srcW / sampleSize) > 1024 || (srcH / sampleSize) > 1024) {
+                sampleSize *= 2
+            }
+            val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+            val decoded = context.contentResolver.openInputStream(imageUri)?.use { stream ->
+                BitmapFactory.decodeStream(stream, null, decodeOpts)
+            } ?: return@withContext Result.failure(IllegalArgumentException("Görsel işlenemedi."))
+
+            val side = minOf(decoded.width, decoded.height)
+            val cropX = ((decoded.width - side) / 2).coerceAtLeast(0)
+            val cropY = ((decoded.height - side) / 2).coerceAtLeast(0)
+            val square = Bitmap.createBitmap(decoded, cropX, cropY, side, side)
+            val finalSize = 512
+            val scaled = if (side != finalSize) {
+                Bitmap.createScaledBitmap(square, finalSize, finalSize, true)
+            } else {
+                square
+            }
+            val jpegBytes = java.io.ByteArrayOutputStream().use { out ->
+                scaled.compress(Bitmap.CompressFormat.JPEG, 86, out)
+                out.toByteArray()
+            }
+            if (scaled !== square) scaled.recycle()
+            if (square !== decoded) square.recycle()
+            decoded.recycle()
+
+            val folder = "teams/$PLATFORM_MAIN_TEAM_ID/workspace_files"
+            val storagePath = "$folder/dev_avatar_${cleanId}_${System.currentTimeMillis()}.jpg"
+            val metadata = buildUploadStorageMetadata("image/jpeg", folder)
+            val fbApp = db.app
+            val storageInstances = listOfNotNull(
+                try { FirebaseStorage.getInstance(fbApp, "gs://gen-lang-client-0922417463.firebasestorage.app") } catch (_: Exception) { null },
+                try { FirebaseStorage.getInstance(fbApp, "gs://gen-lang-client-0922417463.appspot.com") } catch (_: Exception) { null },
+                try { FirebaseStorage.getInstance(fbApp) } catch (_: Exception) { null }
+            )
+
+            var downloadUrl = ""
+            var lastError: Exception? = null
+            for (st in storageInstances) {
+                try {
+                    val ref = st.reference.child(storagePath)
+                    ref.putBytes(jpegBytes, metadata).await()
+                    val url = ref.downloadUrl.await().toString().trim()
+                    if (url.startsWith("https://") && url.length <= 500) {
+                        downloadUrl = url
+                        break
+                    }
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (e: Exception) {
+                    lastError = e
+                    logDebugWarn("Repository", "Developer avatar upload attempt failed", e)
+                }
+            }
+
+            if (downloadUrl.isBlank()) {
+                return@withContext Result.failure(
+                    lastError ?: IllegalStateException("Görsel yüklenemedi. Lütfen internet bağlantınızı kontrol edin.")
+                )
+            }
+
+            val updateRes = updateOwnAvatar(cleanId, downloadUrl)
+            if (updateRes.isFailure) {
+                return@withContext Result.failure(updateRes.exceptionOrNull() ?: IllegalStateException("Profil resmi kaydedilemedi."))
+            }
+            Result.success(downloadUrl)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            logDebugWarn("Repository", "uploadDeveloperAvatar failed", e)
+            Result.failure(e)
+        }
+    }
+
     suspend fun updateUserDisplayAcrossTeams(
         userId: String,
         firstName: String,

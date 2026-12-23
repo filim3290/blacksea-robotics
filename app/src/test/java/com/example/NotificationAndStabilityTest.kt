@@ -895,4 +895,91 @@ class NotificationAndStabilityTest {
             context.getSharedPreferences("bsr_update_prefs", Context.MODE_PRIVATE).edit().clear().commit()
         }
     }
+
+    @Test
+    fun `resolveTargetUidsForDevice routes shared-device FCM pushes to signed-in accounts and updates once`() {
+        val signedIn = setOf("uid_1", "uid_2")
+
+        // Shared multi-account message keeps both signed-in accounts and drops unknown UIDs
+        assertEquals(
+            listOf("uid_1", "uid_2"),
+            com.example.notifications.BlackseaFirebaseMessagingService.resolveTargetUidsForDevice(
+                singleTargetUid = "",
+                targetUidsCsv = "uid_1,uid_2,uid_other",
+                signedInUids = signedIn,
+                activeUid = "uid_2",
+                isUpdate = false
+            )
+        )
+
+        // Single target routes exclusively to that signed-in account
+        assertEquals(
+            listOf("uid_1"),
+            com.example.notifications.BlackseaFirebaseMessagingService.resolveTargetUidsForDevice(
+                singleTargetUid = "uid_1",
+                targetUidsCsv = "",
+                signedInUids = signedIn,
+                activeUid = "uid_2",
+                isUpdate = false
+            )
+        )
+
+        // Broadcast update push always dispatches ONCE (active account slot, no duplicate per account)
+        assertEquals(
+            listOf("uid_2"),
+            com.example.notifications.BlackseaFirebaseMessagingService.resolveTargetUidsForDevice(
+                singleTargetUid = "",
+                targetUidsCsv = "uid_1,uid_2",
+                signedInUids = signedIn,
+                activeUid = "uid_2",
+                isUpdate = true
+            )
+        )
+    }
+
+    @Test
+    fun `dispatchRemoteNotification deduplicates update pushes with AppUpdateManager and skips duplicate notifId`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val app = context.applicationContext as Application
+        Shadows.shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        val notifManager = context.getSystemService(NotificationManager::class.java)!!
+        val shadowNm = Shadows.shadowOf(notifManager)
+        notifManager.cancelAll()
+        context.getSharedPreferences("bsr_update_prefs", Context.MODE_PRIVATE).edit().clear().commit()
+
+        val uid = "fcm_remote_user_${System.nanoTime()}"
+        try {
+            TeamNotificationDispatcher.clearUserSyncState(context, uid)
+            assertTrue(
+                TeamNotificationDispatcher.dispatchRemoteNotification(
+                    context = context,
+                    currentUserId = uid,
+                    notifId = "app_update_20_1.2.0",
+                    type = "update",
+                    title = "Yeni Güncelleme Mevcut",
+                    body = "v1.2.0 yayında",
+                    teamId = "platform",
+                    openUpdateDialog = true
+                )
+            )
+            assertEquals(1, shadowNm.size())
+            // Repeating the exact same notifId is suppressed
+            assertFalse(
+                TeamNotificationDispatcher.dispatchRemoteNotification(
+                    context = context,
+                    currentUserId = uid,
+                    notifId = "app_update_20_1.2.0",
+                    type = "update",
+                    title = "Yeni Güncelleme Mevcut",
+                    body = "v1.2.0 yayında",
+                    teamId = "platform",
+                    openUpdateDialog = true
+                )
+            )
+            assertTrue(com.example.update.AppUpdateManager(context).hasNotifiedForRelease(0, "v1.2.0"))
+        } finally {
+            TeamNotificationDispatcher.clearUserSyncState(context, uid)
+            context.getSharedPreferences("bsr_update_prefs", Context.MODE_PRIVATE).edit().clear().commit()
+        }
+    }
 }

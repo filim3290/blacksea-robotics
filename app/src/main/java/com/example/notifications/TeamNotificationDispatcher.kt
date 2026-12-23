@@ -886,6 +886,12 @@ object TeamNotificationDispatcher {
 
             val notifManager = appCtx.getSystemService(NotificationManager::class.java) ?: return false
             notifManager.notify(stableId, builder.build())
+            if (isUpdate) {
+                val updateTag = extractUpdateTag(notifId, "$title $body")
+                if (updateTag.isNotBlank()) {
+                    AppUpdateManager(appCtx).markReleaseNotified(0, updateTag)
+                }
+            }
             if (notifId.isNotBlank() && idsKey.isNotBlank()) {
                 markIdsAsDispatched(prefs, idsKey, listOf(notifId))
             }

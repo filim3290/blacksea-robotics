@@ -22,12 +22,14 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
@@ -72,6 +74,15 @@ data class AvatarPreset(
 
 object PresetAvatars {
     const val KEY_PREFIX = "preset:"
+    const val DEVELOPER_KEY = "preset:developer"
+
+    val DEVELOPER: AvatarPreset = AvatarPreset(
+        key = DEVELOPER_KEY,
+        label = "Geliştirici",
+        gender = AvatarGender.BOY,
+        drawableRes = R.drawable.img_avatar_developer_badge_1798033444494,
+        cropScale = 1.0f
+    )
 
     val ALL: List<AvatarPreset> = listOf(
         AvatarPreset("preset:girl_1", "Mira", AvatarGender.GIRL, R.drawable.img_avatar_girl_1, cropScale = 1.22f),
@@ -92,6 +103,7 @@ object PresetAvatars {
     fun resolve(photoUrl: String?): AvatarPreset? {
         val clean = photoUrl?.trim().orEmpty()
         if (!clean.startsWith(KEY_PREFIX)) return null
+        if (clean == DEVELOPER_KEY) return DEVELOPER
         return ALL.firstOrNull { it.key == clean }
     }
 }
@@ -166,13 +178,15 @@ fun UserAvatarImage(
 fun AvatarPickerDialog(
     currentPhotoUrl: String?,
     isSaving: Boolean,
+    isDeveloperAccount: Boolean = false,
+    onPickFromGallery: (() -> Unit)? = null,
     onSelectAndSave: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
     val ext = MaterialTheme.blackseaColors
     val initialPreset = remember(currentPhotoUrl) { PresetAvatars.resolve(currentPhotoUrl) }
     var selectedTab by remember {
-        mutableIntStateOf(if (initialPreset?.gender == AvatarGender.BOY) 1 else 0)
+        mutableIntStateOf(if (initialPreset?.gender == AvatarGender.BOY && initialPreset.key != PresetAvatars.DEVELOPER_KEY) 1 else 0)
     }
     var selectedKey by remember(currentPhotoUrl) {
         mutableStateOf(initialPreset?.key.orEmpty())
@@ -196,10 +210,89 @@ fun AvatarPickerDialog(
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Text(
-                    text = "Toplulukta ve profilinde görünecek hazır avatarlardan birini seç.",
+                    text = if (isDeveloperAccount) {
+                        "Geliştirici rozetini seç, galerinden özel bir görsel yükle veya hazır avatarlardan birini kullan."
+                    } else {
+                        "Toplulukta ve profilinde görünecek hazır avatarlardan birini seç."
+                    },
                     fontSize = 12.5.sp,
                     color = ext.textSecondary
                 )
+
+                if (isDeveloperAccount) {
+                    val isDevSelected = selectedKey == PresetAvatars.DEVELOPER_KEY
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = if (isDevSelected) ext.accentBlueContainer.copy(alpha = 0.6f) else Color.Transparent,
+                            border = BorderStroke(
+                                width = if (isDevSelected) 2.dp else 1.dp,
+                                color = if (isDevSelected) ext.accentBlue else ext.cardBorder
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 56.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable(enabled = !isSaving) {
+                                    selectedKey = PresetAvatars.DEVELOPER_KEY
+                                }
+                                .testTag("avatar_option_developer")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                UserAvatarImage(
+                                    photoUrl = PresetAvatars.DEVELOPER_KEY,
+                                    fallbackInitial = "G",
+                                    contentDescription = "Geliştirici avatarı",
+                                    size = 38.dp
+                                )
+                                Text(
+                                    text = "Geliştirici",
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (isDevSelected) ext.accentBlue else MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+
+                        if (onPickFromGallery != null) {
+                            OutlinedButton(
+                                onClick = onPickFromGallery,
+                                enabled = !isSaving,
+                                shape = RoundedCornerShape(14.dp),
+                                border = BorderStroke(1.dp, ext.accentBlue),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 56.dp)
+                                    .testTag("avatar_gallery_pick_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.PhotoLibrary,
+                                    contentDescription = "Galeriden seç",
+                                    tint = ext.accentBlue,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.size(6.dp))
+                                Text(
+                                    text = "Galeriden",
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = ext.accentBlue,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                }
 
                 TabRow(
                     selectedTabIndex = selectedTab,
