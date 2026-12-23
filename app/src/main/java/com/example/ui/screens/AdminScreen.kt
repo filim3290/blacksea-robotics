@@ -89,6 +89,7 @@ import com.example.model.TeamAnnouncement
 import com.example.model.TeamAppealStatus
 import com.example.model.TeamInfo
 import com.example.model.TeamMembership
+import com.example.model.TeamStatus
 import com.example.model.TeamType
 import com.example.model.UgcReportStatus
 import com.example.model.UserProfile
@@ -119,7 +120,7 @@ enum class AdminSection(val key: String, val label: String) {
     PLATFORM_SUPPORT("support", "Destek")
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun AdminScreen(
     repository: BlackseaRepository,
@@ -290,6 +291,14 @@ fun AdminScreen(
     // Broadcast Notification State
     var broadcastTitle by remember { mutableStateOf("") }
     var broadcastMessage by remember { mutableStateOf("") }
+    var broadcastCategory by remember { mutableStateOf("announcement") }
+    var broadcastTargetType by remember(isPlatformAdmin) { mutableStateOf(if (isPlatformAdmin) "team" else "team") }
+    var broadcastTargetTeamId by remember(activeTeamId) { mutableStateOf(activeTeamId) }
+    var broadcastTargetUserId by remember { mutableStateOf("") }
+    var broadcastDeepLink by remember { mutableStateOf("") }
+    var broadcastIdempotencyKey by remember { mutableStateOf(java.util.UUID.randomUUID().toString()) }
+    var broadcastStatusMessage by remember { mutableStateOf<String?>(null) }
+    var broadcastStatusIsError by remember { mutableStateOf(false) }
     var isSendingBroadcast by remember { mutableStateOf(false) }
 
     // Edit Member & Account Action Dialog State
@@ -966,68 +975,295 @@ fun AdminScreen(
                                     }
                                     Column {
                                         Text(
-                                            text = "$teamDisplayName Üyelerine Bildirim Gönder",
+                                            text = if (isPlatformAdmin) "Yönetilen Bildirim Merkezi (FCM)" else "$teamDisplayName Üyelerine Bildirim Gönder",
                                             fontSize = 15.sp,
                                             fontWeight = FontWeight.Bold,
                                             color = MaterialTheme.colorScheme.onSurface
                                         )
                                         Text(
-                                            text = "Yalnızca $teamDisplayName üyelerine anlık bildirim ve takım duyurusu iletilir.",
+                                            text = if (isPlatformAdmin) {
+                                                "Rol doğrulamalı FCM servisi ile tüm kullanıcılara, belirli bir takıma veya kullanıcıya gönderim yapın."
+                                            } else {
+                                                "Yalnızca $teamDisplayName üyelerine yetki kontrollü anlık bildirim ve duyuru iletilir."
+                                            },
                                             fontSize = 12.sp,
                                             color = ext.textSecondary
                                         )
                                     }
                                 }
 
+                                val categoryOptions = remember(isPlatformAdmin) {
+                                    buildList {
+                                        add("announcement" to "Duyuru")
+                                        add("team_notification" to "Takım")
+                                        add("task" to "Görev")
+                                        add("calendar_event" to "Etkinlik")
+                                        if (isPlatformAdmin) {
+                                            add("system" to "Sistem")
+                                            add("update" to "Güncelleme")
+                                        }
+                                    }
+                                }
+                                Text(
+                                    text = "Bildirim Kategorisi",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = ext.textSecondary
+                                )
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    categoryOptions.forEach { (key, label) ->
+                                        FilterChip(
+                                            selected = broadcastCategory == key,
+                                            onClick = {
+                                                broadcastCategory = key
+                                                broadcastIdempotencyKey = java.util.UUID.randomUUID().toString()
+                                            },
+                                            label = { Text(label, fontSize = 12.sp) },
+                                            colors = FilterChipDefaults.filterChipColors(
+                                                selectedContainerColor = ext.accentBlueSolid,
+                                                selectedLabelColor = Color.White
+                                            ),
+                                            modifier = Modifier.testTag("broadcast_cat_$key")
+                                        )
+                                    }
+                                }
+
+                                if (isPlatformAdmin) {
+                                    Text(
+                                        text = "Alıcı Türü",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = ext.textSecondary
+                                    )
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        listOf(
+                                            "team" to "Belirli Takım",
+                                            "all" to "Tüm Kullanıcılar",
+                                            "user" to "Belirli Kullanıcı"
+                                        ).forEach { (key, label) ->
+                                            FilterChip(
+                                                selected = broadcastTargetType == key,
+                                                onClick = {
+                                                    broadcastTargetType = key
+                                                    broadcastIdempotencyKey = java.util.UUID.randomUUID().toString()
+                                                },
+                                                label = { Text(label, fontSize = 12.sp) },
+                                                colors = FilterChipDefaults.filterChipColors(
+                                                    selectedContainerColor = ext.accentBlueSolid,
+                                                    selectedLabelColor = Color.White
+                                                ),
+                                                modifier = Modifier.testTag("broadcast_target_$key")
+                                            )
+                                        }
+                                    }
+
+                                    if (broadcastTargetType == "team") {
+                                        val availableTeams = remember(allPlatformTeamsForAdmin, activeTeam) {
+                                            if (allPlatformTeamsForAdmin.isNotEmpty()) {
+                                                allPlatformTeamsForAdmin.filter { it.status == TeamStatus.APPROVED || it.id == activeTeamId }
+                                            } else {
+                                                listOfNotNull(activeTeam)
+                                            }
+                                        }
+                                        if (availableTeams.isNotEmpty()) {
+                                            var teamDropdownExpanded by remember { mutableStateOf(false) }
+                                            val selectedTeamObj = availableTeams.firstOrNull { it.id == broadcastTargetTeamId } ?: availableTeams.first()
+                                            ExposedDropdownMenuBox(
+                                                expanded = teamDropdownExpanded,
+                                                onExpandedChange = { teamDropdownExpanded = it }
+                                            ) {
+                                                OutlinedTextField(
+                                                    value = selectedTeamObj.name,
+                                                    onValueChange = {},
+                                                    readOnly = true,
+                                                    label = { Text("Hedef Takım") },
+                                                    trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = teamDropdownExpanded) },
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .menuAnchor(MenuAnchorType.PrimaryNotEditable),
+                                                    shape = RoundedCornerShape(10.dp)
+                                                )
+                                                ExposedDropdownMenu(
+                                                    expanded = teamDropdownExpanded,
+                                                    onDismissRequest = { teamDropdownExpanded = false }
+                                                ) {
+                                                    availableTeams.forEach { t ->
+                                                        DropdownMenuItem(
+                                                            text = { Text(t.name) },
+                                                            onClick = {
+                                                                broadcastTargetTeamId = t.id
+                                                                broadcastIdempotencyKey = java.util.UUID.randomUUID().toString()
+                                                                teamDropdownExpanded = false
+                                                            }
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    } else if (broadcastTargetType == "user") {
+                                        OutlinedTextField(
+                                            value = broadcastTargetUserId,
+                                            onValueChange = {
+                                                broadcastTargetUserId = it
+                                                broadcastIdempotencyKey = java.util.UUID.randomUUID().toString()
+                                            },
+                                            label = { Text("Hedef Kullanıcı UID") },
+                                            placeholder = { Text("Kullanıcı kimliğini yapıştırın") },
+                                            modifier = Modifier.fillMaxWidth().testTag("broadcast_target_user_input"),
+                                            shape = RoundedCornerShape(10.dp),
+                                            singleLine = true
+                                        )
+                                    }
+                                }
+
+                                val deepLinkOptions = listOf(
+                                    "" to "Varsayılan",
+                                    "announcements" to "Duyurular",
+                                    "tasks" to "Görevler",
+                                    "calendar" to "Takvim",
+                                    "rooms:general" to "Sohbet",
+                                    "update_dialog" to "Güncelleme"
+                                )
+                                Text(
+                                    text = "Tıklanınca Açılacak Ekran",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = ext.textSecondary
+                                )
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    deepLinkOptions.forEach { (key, label) ->
+                                        FilterChip(
+                                            selected = broadcastDeepLink == key,
+                                            onClick = {
+                                                broadcastDeepLink = key
+                                                broadcastIdempotencyKey = java.util.UUID.randomUUID().toString()
+                                            },
+                                            label = { Text(label, fontSize = 11.sp) }
+                                        )
+                                    }
+                                }
+
                                 OutlinedTextField(
                                     value = broadcastTitle,
-                                    onValueChange = { broadcastTitle = it },
+                                    onValueChange = {
+                                        broadcastTitle = it
+                                        broadcastIdempotencyKey = java.util.UUID.randomUUID().toString()
+                                    },
                                     label = { Text("Bildirim Başlığı") },
                                     placeholder = { Text("Örn: Yarın Acil Takım Toplantısı") },
-                                    modifier = Modifier.fillMaxWidth(),
+                                    modifier = Modifier.fillMaxWidth().testTag("broadcast_title_input"),
                                     shape = RoundedCornerShape(10.dp),
                                     singleLine = true
                                 )
 
                                 OutlinedTextField(
                                     value = broadcastMessage,
-                                    onValueChange = { broadcastMessage = it },
+                                    onValueChange = {
+                                        broadcastMessage = it
+                                        broadcastIdempotencyKey = java.util.UUID.randomUUID().toString()
+                                    },
                                     label = { Text("Bildirim Metni / Açıklama") },
                                     placeholder = { Text("Örn: Yarın saat 15:30'da tüm ekipler test sahasında toplanacaktır.") },
-                                    modifier = Modifier.fillMaxWidth().height(130.dp),
+                                    modifier = Modifier.fillMaxWidth().height(130.dp).testTag("broadcast_message_input"),
                                     shape = RoundedCornerShape(10.dp),
                                     maxLines = 5
                                 )
 
+                                broadcastStatusMessage?.let { statusMsg ->
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = if (broadcastStatusIsError) ext.dangerContainer else ext.accentBlueContainer,
+                                        border = BorderStroke(
+                                            1.dp,
+                                            if (broadcastStatusIsError) ext.dangerText.copy(alpha = 0.25f) else ext.accentBlue.copy(alpha = 0.25f)
+                                        )
+                                    ) {
+                                        Text(
+                                            text = statusMsg,
+                                            fontSize = 12.sp,
+                                            color = if (broadcastStatusIsError) ext.dangerText else ext.accentBlue,
+                                            modifier = Modifier.padding(10.dp)
+                                        )
+                                    }
+                                }
+
                                 Button(
                                     onClick = {
-                                        if (broadcastTitle.isBlank() || broadcastMessage.isBlank()) {
+                                        val cleanTitle = broadcastTitle.trim()
+                                        val cleanMsg = broadcastMessage.trim()
+                                        if (cleanTitle.length < 2 || cleanMsg.length < 2) {
                                             Toast.makeText(context, "Lütfen başlık ve mesaj metnini doldurun.", Toast.LENGTH_SHORT).show()
                                             return@Button
                                         }
+                                        val resolvedTargetType = if (isPlatformAdmin) broadcastTargetType else "team"
+                                        val resolvedTargetId = when (resolvedTargetType) {
+                                            "team" -> broadcastTargetTeamId.ifBlank { activeTeamId }
+                                            "user" -> broadcastTargetUserId.trim()
+                                            else -> ""
+                                        }
+                                        if (resolvedTargetType == "user" && resolvedTargetId.isBlank()) {
+                                            Toast.makeText(context, "Lütfen hedef kullanıcı UID bilgisini girin.", Toast.LENGTH_SHORT).show()
+                                            return@Button
+                                        }
+                                        val resolvedTeamName = allPlatformTeamsForAdmin
+                                            .firstOrNull { it.id == resolvedTargetId }?.name
+                                            ?: teamDisplayName
                                         scope.launch {
                                             isSendingBroadcast = true
+                                            broadcastStatusMessage = null
                                             try {
-                                                repository.sendBroadcastNotification(
-                                                    title = broadcastTitle.trim(),
-                                                    message = broadcastMessage.trim(),
-                                                    senderName = currentUserProfile?.getFullName() ?: if (isPlatformAdmin) "Yönetici" else "Yetkili Öğretmen",
-                                                    teamId = activeTeamId,
-                                                    teamName = teamDisplayName
+                                                val result = repository.sendManagedPushNotification(
+                                                    title = cleanTitle,
+                                                    body = cleanMsg,
+                                                    type = broadcastCategory,
+                                                    targetType = resolvedTargetType,
+                                                    targetId = resolvedTargetId,
+                                                    deepLink = broadcastDeepLink,
+                                                    idempotencyKey = broadcastIdempotencyKey,
+                                                    senderName = currentUserProfile?.getFullName()
+                                                        ?: if (isPlatformAdmin) "Yönetici" else "Yetkili Öğretmen",
+                                                    teamName = resolvedTeamName,
+                                                    alsoCreateAnnouncement = broadcastCategory == "announcement" && resolvedTargetType == "team"
                                                 )
-                                                broadcastTitle = ""
-                                                broadcastMessage = ""
-                                                Toast.makeText(context, "Bildirim $teamDisplayName üyelerine gönderildi!", Toast.LENGTH_LONG).show()
+                                                if (result.ok) {
+                                                    broadcastStatusIsError = result.usedClientFallback
+                                                    broadcastStatusMessage = when {
+                                                        result.usedClientFallback -> result.errorMessage
+                                                        result.deduplicated -> "Bu bildirim zaten gönderilmiş (mükerrer gönderim engellendi)."
+                                                        else -> "Gönderildi • Başarılı cihaz: ${result.sentCount}, Başarısız: ${result.failedCount}" +
+                                                            if (result.prunedCount > 0) ", Temizlenen geçersiz token: ${result.prunedCount}" else ""
+                                                    }
+                                                    broadcastTitle = ""
+                                                    broadcastMessage = ""
+                                                    broadcastIdempotencyKey = java.util.UUID.randomUUID().toString()
+                                                    Toast.makeText(context, broadcastStatusMessage, Toast.LENGTH_LONG).show()
+                                                } else {
+                                                    broadcastStatusIsError = true
+                                                    broadcastStatusMessage = result.errorMessage
+                                                    Toast.makeText(context, result.errorMessage, Toast.LENGTH_LONG).show()
+                                                }
                                             } catch (ce: CancellationException) {
                                                 throw ce
                                             } catch (e: Exception) {
-                                                Toast.makeText(context, sanitizeUserErrorMessage(e), Toast.LENGTH_SHORT).show()
+                                                val errMsg = sanitizeUserErrorMessage(e)
+                                                broadcastStatusIsError = true
+                                                broadcastStatusMessage = errMsg
+                                                Toast.makeText(context, errMsg, Toast.LENGTH_SHORT).show()
                                             } finally {
                                                 isSendingBroadcast = false
                                             }
                                         }
                                     },
-                                    modifier = Modifier.fillMaxWidth().height(48.dp),
+                                    modifier = Modifier.fillMaxWidth().height(48.dp).testTag("broadcast_send_button"),
                                     colors = ButtonDefaults.buttonColors(containerColor = ext.accentBlueSolid, contentColor = Color.White),
                                     shape = RoundedCornerShape(10.dp),
                                     enabled = !isSendingBroadcast
@@ -1037,7 +1273,10 @@ fun AdminScreen(
                                     } else {
                                         Icon(imageVector = Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(18.dp))
                                         Spacer(modifier = Modifier.width(8.dp))
-                                        Text("Takıma Bildirimi Gönder", fontWeight = FontWeight.Bold)
+                                        Text(
+                                            text = if (isPlatformAdmin && broadcastTargetType == "all") "Tüm Kullanıcılara Gönder" else "Bildirimi Gönder",
+                                            fontWeight = FontWeight.Bold
+                                        )
                                     }
                                 }
                             }

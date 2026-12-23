@@ -14,6 +14,14 @@ import {
   extractBearerToken
 } from "./accountDeletion";
 import {
+  CallerRoleContext,
+  UserNotificationSettingsRecord,
+  authorizeManagedNotification,
+  evaluateRateLimit,
+  isNotificationEnabledForUserSettings,
+  resolveDefaultDeepLink
+} from "./notificationAuth";
+import {
   FIRESTORE_DATABASE_ID,
   GroupedTokenEntry,
   NotificationRecord,
@@ -26,6 +34,7 @@ import {
   evaluateScheduledReminders,
   groupTokensByToken,
   isInvalidFcmErrorCode,
+  isManagerMembership,
   resolveTeamNotificationRecipients,
   shouldSendAppUpdatePush
 } from "./notificationPlanner";
@@ -44,7 +53,7 @@ const CHANNEL_UPDATES = "bsr_updates";
 function resolveAndroidChannelId(typeRaw: string): string {
   const t = typeRaw.trim().toLowerCase();
   if (t === "message" || t === "mention" || t === "reply") return CHANNEL_MESSAGES;
-  if (t === "announcement" || t === "broadcast") return CHANNEL_ANNOUNCEMENTS;
+  if (t === "announcement" || t === "broadcast" || t === "system") return CHANNEL_ANNOUNCEMENTS;
   if (t === "update") return CHANNEL_UPDATES;
   return CHANNEL_TEAM;
 }
@@ -70,6 +79,37 @@ async function claimDedupeKey(dedupeKey: string, metadata: Record<string, unknow
     logger.warn("Dedupe transaction failed", { cleanKey, err });
     return false;
   }
+}
+
+async function filterUsersByNotificationSettings(
+  uids: string[],
+  type: string
+): Promise<string[]> {
+  if (uids.length === 0) return [];
+  const uniqueUids = Array.from(new Set(uids.filter(Boolean)));
+  const enabled: string[] = [];
+
+  for (let i = 0; i < uniqueUids.length; i += 25) {
+    const chunk = uniqueUids.slice(i, i + 25);
+    const snaps = await Promise.all(
+      chunk.map((uid) =>
+        db
+          .collection("users")
+          .doc(uid)
+          .collection("notificationSettings")
+          .doc("preferences")
+          .get()
+          .catch(() => null)
+      )
+    );
+    snaps.forEach((snap, idx) => {
+      const settings = snap?.exists ? (snap.data() as UserNotificationSettingsRecord) : undefined;
+      if (isNotificationEnabledForUserSettings(settings, type)) {
+        enabled.push(chunk[idx]);
+      }
+    });
+  }
+  return enabled;
 }
 
 async function getPlatformAdminUids(): Promise<string[]> {
@@ -117,7 +157,9 @@ async function collectGroupedTokensForUsers(uids: string[]): Promise<GroupedToke
     results.forEach((snap, idx) => {
       const uid = chunk[idx];
       snap.docs.forEach((doc) => {
-        const token = String(doc.data().token || "").trim();
+        const d = doc.data();
+        if (d.isActive === false) return;
+        const token = String(d.fcmToken || d.token || "").trim();
         if (token.length >= 20) {
           rawEntries.push({ uid, tokenDocId: doc.id, token });
         }
@@ -127,17 +169,22 @@ async function collectGroupedTokensForUsers(uids: string[]): Promise<GroupedToke
   return groupTokensByToken(rawEntries);
 }
 
-async function collectAllUpdateTokenGroups(): Promise<GroupedTokenEntry[]> {
+async function collectAllBroadcastTokenGroups(notifType: string): Promise<GroupedTokenEntry[]> {
   const rawEntries: TokenEntry[] = [];
   const snap = await db.collectionGroup("fcm_tokens").get();
+  const uidSet = new Set<string>();
   snap.docs.forEach((doc) => {
-    const token = String(doc.data().token || "").trim();
-    const uid = String(doc.data().userId || doc.ref.parent.parent?.id || "").trim();
+    const d = doc.data();
+    if (d.isActive === false) return;
+    const token = String(d.fcmToken || d.token || "").trim();
+    const uid = String(d.userId || doc.ref.parent.parent?.id || "").trim();
     if (uid && token.length >= 20) {
+      uidSet.add(uid);
       rawEntries.push({ uid, tokenDocId: doc.id, token });
     }
   });
-  return groupTokensByToken(rawEntries);
+  const allowedUids = new Set(await filterUsersByNotificationSettings(Array.from(uidSet), notifType));
+  return groupTokensByToken(rawEntries.filter((e) => allowedUids.has(e.uid)));
 }
 
 /**
@@ -149,22 +196,30 @@ async function collectAllUpdateTokenGroups(): Promise<GroupedTokenEntry[]> {
  */
 async function sendGroupedDataMessagesAndPrune(
   notif: NotificationRecord,
-  groups: GroupedTokenEntry[]
-): Promise<{ sentCount: number; prunedCount: number }> {
-  if (groups.length === 0) return { sentCount: 0, prunedCount: 0 };
+  groups: GroupedTokenEntry[],
+  extraData: Record<string, string> = {}
+): Promise<{ sentCount: number; failedCount: number; prunedCount: number }> {
+  if (groups.length === 0) return { sentCount: 0, failedCount: 0, prunedCount: 0 };
 
-  const baseData = buildNotificationDataPayload(notif);
+  const baseData = {
+    ...buildNotificationDataPayload(notif),
+    deepLink: extraData.deepLink || resolveDefaultDeepLink(notif.type || "info", notif.roomId || "", notif.targetId || ""),
+    targetType: extraData.targetType || (notif.recipientUserId === "all" ? "all" : "user"),
+    ...extraData
+  };
   const channelId = resolveAndroidChannelId(baseData.type);
   const isUpdate = baseData.type.toLowerCase() === "update";
+  const isAllBroadcast = isUpdate || baseData.type.toLowerCase() === "system";
 
   let sentCount = 0;
+  let failedCount = 0;
   let prunedCount = 0;
 
   for (let i = 0; i < groups.length; i += 500) {
     const batch = groups.slice(i, i + 500);
     const messages: Message[] = batch.map((group) => ({
       token: group.token,
-      data: buildFcmDataForTargetUids(baseData, isUpdate ? [] : group.targetUids, channelId),
+      data: buildFcmDataForTargetUids(baseData, isAllBroadcast ? [] : group.targetUids, channelId),
       android: {
         priority: "high",
         ttl: isUpdate ? 7 * 24 * 60 * 60 * 1000 : 24 * 60 * 60 * 1000,
@@ -177,6 +232,7 @@ async function sendGroupedDataMessagesAndPrune(
     try {
       const response = await messaging.sendEach(messages);
       sentCount += response.successCount;
+      failedCount += response.failureCount;
 
       const deletePromises: Promise<unknown>[] = [];
       response.responses.forEach((res, idx) => {
@@ -194,28 +250,33 @@ async function sendGroupedDataMessagesAndPrune(
         await Promise.allSettled(deletePromises);
       }
     } catch (err) {
+      failedCount += batch.length;
       logger.error("FCM sendEach error", { notifId: notif.id, err });
     }
   }
 
-  return { sentCount, prunedCount };
+  return { sentCount, failedCount, prunedCount };
 }
 
-async function dispatchNotificationRecord(notif: NotificationRecord, dedupeKey: string): Promise<void> {
+async function dispatchNotificationRecord(
+  notif: NotificationRecord,
+  dedupeKey: string,
+  extraData: Record<string, string> = {}
+): Promise<{ sentCount: number; failedCount: number; prunedCount: number; skipped?: boolean }> {
   const claimed = await claimDedupeKey(dedupeKey, {
     teamId: notif.teamId || PLATFORM_MAIN_TEAM_ID,
     type: notif.type || "info"
   });
   if (!claimed) {
-    return;
+    return { sentCount: 0, failedCount: 0, prunedCount: 0, skipped: true };
   }
 
   const type = (notif.type || "info").trim().toLowerCase();
   const teamId = (notif.teamId || PLATFORM_MAIN_TEAM_ID).trim() || PLATFORM_MAIN_TEAM_ID;
 
   let groups: GroupedTokenEntry[] = [];
-  if (type === "update") {
-    groups = await collectAllUpdateTokenGroups();
+  if (type === "update" || (type === "system" && notif.recipientUserId === "all")) {
+    groups = await collectAllBroadcastTokenGroups(type);
   } else {
     const recipient = (notif.recipientUserId || "all").trim();
     const needsAdmins = teamId === "platform_admin" || recipient === "platform_admins";
@@ -226,21 +287,22 @@ async function dispatchNotificationRecord(notif: NotificationRecord, dedupeKey: 
       needsAdmins ? getPlatformAdminUids() : Promise.resolve([])
     ]);
 
-    const targetUids = resolveTeamNotificationRecipients(notif, memberships, adminUids);
-    groups = await collectGroupedTokensForUsers(targetUids);
+    const rawTargetUids = resolveTeamNotificationRecipients(notif, memberships, adminUids);
+    const filteredTargetUids = await filterUsersByNotificationSettings(rawTargetUids, type);
+    groups = await collectGroupedTokensForUsers(filteredTargetUids);
   }
 
-  if (groups.length === 0) return;
+  if (groups.length === 0) return { sentCount: 0, failedCount: 0, prunedCount: 0 };
 
-  const { sentCount, prunedCount } = await sendGroupedDataMessagesAndPrune(notif, groups);
+  const stats = await sendGroupedDataMessagesAndPrune(notif, groups, extraData);
   logger.info("Dispatched server FCM data push", {
     notifId: notif.id,
     teamId,
     type,
     devices: groups.length,
-    sentCount,
-    prunedCount
+    ...stats
   });
+  return stats;
 }
 
 function readNotificationRecordFromDoc(
@@ -248,7 +310,6 @@ function readNotificationRecordFromDoc(
   teamIdFallback: string,
   data: FirebaseFirestore.DocumentData
 ): NotificationRecord {
-  // Android clients write `targetRoomId` and `senderId`; support both canonical field names.
   const roomId =
     typeof data.roomId === "string" && data.roomId.trim()
       ? data.roomId.trim()
@@ -257,12 +318,16 @@ function readNotificationRecordFromDoc(
     typeof data.actorId === "string" && data.actorId.trim()
       ? data.actorId.trim()
       : (typeof data.senderId === "string" ? data.senderId.trim() : "");
+  const message =
+    typeof data.message === "string" && data.message.trim()
+      ? data.message
+      : (typeof data.body === "string" ? data.body : "");
   return {
     id,
     teamId: typeof data.teamId === "string" && data.teamId.trim() ? data.teamId.trim() : teamIdFallback,
     teamName: typeof data.teamName === "string" ? data.teamName : "",
     title: typeof data.title === "string" && data.title.trim() ? data.title : "BlackSea Robotics",
-    message: typeof data.message === "string" ? data.message : "",
+    message,
     type: typeof data.type === "string" && data.type.trim() ? data.type : "info",
     targetId: typeof data.targetId === "string" ? data.targetId : "",
     roomId,
@@ -273,7 +338,7 @@ function readNotificationRecordFromDoc(
 }
 
 // =========================================================================
-// 1. ROOT & TEAM NOTIFICATIONS + APP UPDATE TRIGGERS
+// 1. ROOT & TEAM NOTIFICATIONS + INVITE + APP UPDATE TRIGGERS
 // =========================================================================
 
 export const onRootNotificationCreated = onDocumentCreated(
@@ -284,8 +349,18 @@ export const onRootNotificationCreated = onDocumentCreated(
   async (event) => {
     const snap = event.data;
     if (!snap) return;
-    const record = readNotificationRecordFromDoc(snap.id, PLATFORM_MAIN_TEAM_ID, snap.data());
-    await dispatchNotificationRecord(record, `notif_root_${snap.id}`);
+    const data = snap.data();
+    // Skip docs created by sendManagedNotification (already dispatched and logged)
+    if (data.dispatchedByServer === true) return;
+    const record = readNotificationRecordFromDoc(snap.id, PLATFORM_MAIN_TEAM_ID, data);
+    const dedupeKey =
+      record.type === "team_invite_received" && record.targetId
+        ? `team_invite_${record.targetId}`
+        : `notif_root_${snap.id}`;
+    await dispatchNotificationRecord(record, dedupeKey, {
+      deepLink: typeof data.deepLink === "string" ? data.deepLink : "",
+      targetType: typeof data.targetType === "string" ? data.targetType : ""
+    });
   }
 );
 
@@ -604,6 +679,7 @@ export const deleteUserAccount = onRequest(
 
       const [
         fcmTokensSnap,
+        notifSettingsSnap,
         membershipsSnap,
         watchersSnap,
         ticketsSnap,
@@ -612,6 +688,7 @@ export const deleteUserAccount = onRequest(
         teamInvitesSnap
       ] = await Promise.all([
         userRef.collection("fcm_tokens").get(),
+        userRef.collection("notificationSettings").get(),
         db.collection("team_memberships").where("userId", "==", uid).get(),
         db.collection("team_reopen_watchers").where("userId", "==", uid).get(),
         db.collection("support_tickets").where("userId", "==", uid).get(),
@@ -662,6 +739,7 @@ export const deleteUserAccount = onRequest(
 
       const refsToDelete: FirebaseFirestore.DocumentReference[] = [
         ...fcmTokensSnap.docs.map((d) => d.ref),
+        ...notifSettingsSnap.docs.map((d) => d.ref),
         ...membershipsSnap.docs.map((d) => d.ref),
         ...watchersSnap.docs.map((d) => d.ref),
         ...ticketsSnap.docs.map((d) => d.ref),
@@ -700,4 +778,339 @@ export const deleteUserAccount = onRequest(
     }
   }
 );
+
+// =========================================================================
+// 7. TEAM INVITE TRIGGER
+// =========================================================================
+
+export const onTeamInviteCreated = onDocumentCreated(
+  {
+    document: "team_invites/{inviteId}",
+    database: FIRESTORE_DATABASE_ID
+  },
+  async (event) => {
+    const snap = event.data;
+    if (!snap) return;
+    const data = snap.data();
+    const invitedUserId = typeof data.invitedUserId === "string" ? data.invitedUserId.trim() : "";
+    const teamId = typeof data.teamId === "string" ? data.teamId.trim() : "";
+    const teamName = typeof data.teamName === "string" && data.teamName.trim() ? data.teamName.trim() : "Takım";
+    const inviterName = typeof data.invitedByName === "string" && data.invitedByName.trim() ? data.invitedByName.trim() : "Takım Yetkilisi";
+    const inviterId = typeof data.invitedByUserId === "string" ? data.invitedByUserId.trim() : "";
+    if (!invitedUserId || !teamId) return;
+
+    await dispatchNotificationRecord(
+      {
+        id: `invite_${snap.id}`,
+        teamId,
+        teamName,
+        title: `Takım Daveti: ${teamName}`,
+        message: `${inviterName} sizi ${teamName} ekibine katılmaya davet etti.`,
+        type: "team_invite_received",
+        targetId: snap.id,
+        roomId: teamId,
+        recipientUserId: invitedUserId,
+        actorId: inviterId
+      },
+      `team_invite_${snap.id}`,
+      {
+        deepLink: `teams:invite:${snap.id}`,
+        targetType: "user"
+      }
+    );
+  }
+);
+
+// =========================================================================
+// 8. SERVER-AUTHORIZED NOTIFICATION DISPATCH (ROLE + RATE LIMIT + AUDIT LOG)
+// =========================================================================
+
+const AUTHORIZED_TEACHER_EMAIL = "mehmetilkerbas@gmail.com";
+
+async function loadCallerRoleContext(
+  uid: string,
+  emailRaw: string,
+  emailVerified: boolean,
+  targetUserIdIfAny: string
+): Promise<{ context: CallerRoleContext; senderName: string }> {
+  const email = emailRaw.trim().toLowerCase();
+  const isFounder = emailVerified && email === PLATFORM_FOUNDER_EMAIL;
+  const isKnownTeacherEmail = emailVerified && email === AUTHORIZED_TEACHER_EMAIL;
+
+  const [userSnap, membershipsSnap] = await Promise.all([
+    db.collection("users").doc(uid).get(),
+    db.collection("team_memberships").where("userId", "==", uid).get()
+  ]);
+
+  const userData = userSnap.exists ? userSnap.data() || {} : {};
+  const isPlatformAdmin = isFounder || userData.isPlatformAdmin === true;
+  const senderName =
+    (typeof userData.displayName === "string" && userData.displayName.trim()) ||
+    `${String(userData.firstName || "").trim()} ${String(userData.lastName || "").trim()}`.trim() ||
+    (isPlatformAdmin ? "Yönetici" : "Yetkili");
+
+  const managedTeamIds: string[] = [];
+  const authorizedTeamIds: string[] = [];
+  let hasTeacherRole = isKnownTeacherEmail;
+
+  membershipsSnap.docs.forEach((doc) => {
+    const d = doc.data();
+    const record: TeamMembershipRecord = {
+      userId: String(d.userId || uid),
+      teamId: String(d.teamId || ""),
+      subTeam: typeof d.subTeam === "string" ? d.subTeam : "",
+      role: typeof d.role === "string" ? d.role : "",
+      roles: Array.isArray(d.roles) ? d.roles.map(String) : [],
+      status: typeof d.status === "string" ? d.status : "",
+      isTeamAdmin: Boolean(d.isTeamAdmin)
+    };
+    if (!record.teamId) return;
+    if (isManagerMembership(record)) {
+      managedTeamIds.push(record.teamId);
+      authorizedTeamIds.push(record.teamId);
+    }
+    const roles = [record.role || "", ...(record.roles || [])].map((r) => r.trim().toLowerCase());
+    if (roles.some((r) => r.includes("öğretmen") || r.includes("ogretmen"))) {
+      hasTeacherRole = true;
+      if (!authorizedTeamIds.includes(record.teamId)) {
+        authorizedTeamIds.push(record.teamId);
+      }
+    }
+  });
+
+  if (isKnownTeacherEmail && !authorizedTeamIds.includes(PLATFORM_MAIN_TEAM_ID)) {
+    authorizedTeamIds.push(PLATFORM_MAIN_TEAM_ID);
+  }
+
+  let teacherReachableUserIds: string[] = [];
+  if (hasTeacherRole && targetUserIdIfAny && authorizedTeamIds.length > 0) {
+    const targetMems = await db
+      .collection("team_memberships")
+      .where("userId", "==", targetUserIdIfAny)
+      .get();
+    const sharesTeam = targetMems.docs.some((doc) => {
+      const m = doc.data();
+      const status = String(m.status || "").toLowerCase();
+      return authorizedTeamIds.includes(String(m.teamId || "")) && (status === "active" || status === "approved");
+    });
+    if (sharesTeam) {
+      teacherReachableUserIds = [targetUserIdIfAny];
+    }
+  }
+
+  return {
+    context: {
+      uid,
+      isPlatformAdmin,
+      isAuthorizedTeacher: hasTeacherRole,
+      managedTeamIds: Array.from(new Set(managedTeamIds)),
+      authorizedTeamIds: Array.from(new Set(authorizedTeamIds)),
+      teacherReachableUserIds
+    },
+    senderName
+  };
+}
+
+async function enforceSenderRateLimit(
+  uid: string,
+  isPlatformAdmin: boolean
+): Promise<{ allowed: boolean; retryAfterSeconds: number }> {
+  const ref = db.collection("notification_rate_limits").doc(uid);
+  const nowMs = Date.now();
+  return db.runTransaction(async (tx) => {
+    const snap = await tx.get(ref);
+    const data = snap.exists ? snap.data() || {} : {};
+    const existing = Array.isArray(data.timestampsMs)
+      ? data.timestampsMs.filter((x): x is number => typeof x === "number")
+      : [];
+    const evalResult = evaluateRateLimit(existing, nowMs, isPlatformAdmin);
+    if (!evalResult.allowed) {
+      return { allowed: false, retryAfterSeconds: evalResult.retryAfterSeconds };
+    }
+    tx.set(ref, {
+      timestampsMs: evalResult.keptTimestampsMs,
+      updatedAt: FieldValue.serverTimestamp()
+    });
+    return { allowed: true, retryAfterSeconds: 0 };
+  });
+}
+
+export const sendManagedNotification = onRequest(
+  {
+    cors: false
+  },
+  async (req, res) => {
+    if (req.method !== "POST") {
+      res.status(405).json({ ok: false, error: "method_not_allowed" });
+      return;
+    }
+
+    const token = extractBearerToken(req.headers.authorization);
+    if (!token) {
+      res.status(401).json({ ok: false, error: "missing_auth_token" });
+      return;
+    }
+
+    let decoded;
+    try {
+      decoded = await auth.verifyIdToken(token, true);
+    } catch (err) {
+      logger.warn("sendManagedNotification invalid token", err);
+      res.status(401).json({ ok: false, error: "invalid_or_expired_token" });
+      return;
+    }
+
+    const bodyObj = (req.body && typeof req.body === "object" ? req.body : {}) as Record<string, unknown>;
+    const rawTargetId = typeof bodyObj.targetId === "string" ? bodyObj.targetId.trim() : "";
+    const { context: callerCtx, senderName } = await loadCallerRoleContext(
+      decoded.uid,
+      decoded.email || "",
+      decoded.email_verified === true,
+      rawTargetId
+    );
+
+    const authz = authorizeManagedNotification(callerCtx, bodyObj);
+    if (!authz.allowed || !authz.normalized) {
+      res.status(authz.statusCode).json({ ok: false, error: authz.error || "forbidden" });
+      return;
+    }
+
+    const reqData = authz.normalized;
+    const rate = await enforceSenderRateLimit(callerCtx.uid, callerCtx.isPlatformAdmin);
+    if (!rate.allowed) {
+      res.set("Retry-After", String(rate.retryAfterSeconds));
+      res.status(429).json({ ok: false, error: "rate_limited", retryAfterSeconds: rate.retryAfterSeconds });
+      return;
+    }
+
+    const dedupeKey = reqData.idempotencyKey
+      ? `managed_${callerCtx.uid}_${reqData.idempotencyKey}`
+      : `managed_${callerCtx.uid}_${reqData.targetType}_${reqData.targetId}_${reqData.type}_${Math.floor(Date.now() / 10_000)}`;
+    const claimed = await claimDedupeKey(dedupeKey, {
+      senderId: callerCtx.uid,
+      targetType: reqData.targetType,
+      targetId: reqData.targetId,
+      type: reqData.type
+    });
+    if (!claimed) {
+      res.status(200).json({ ok: true, deduplicated: true, sentCount: 0, failedCount: 0, prunedCount: 0 });
+      return;
+    }
+
+    const effectiveTeamId =
+      reqData.targetType === "team"
+        ? reqData.targetId
+        : (reqData.targetType === "all" ? "platform" : PLATFORM_MAIN_TEAM_ID);
+    const effectiveRecipient =
+      reqData.targetType === "user" ? reqData.targetId : "all";
+    const resolvedDeepLink =
+      reqData.deepLink || resolveDefaultDeepLink(reqData.type, "", reqData.targetId);
+
+    let teamName = "BlackSea Robotics Platform";
+    if (reqData.targetType === "team") {
+      try {
+        const teamSnap = await db.collection("teams").doc(reqData.targetId).get();
+        const tName = teamSnap.data()?.name;
+        if (typeof tName === "string" && tName.trim()) {
+          teamName = tName.trim();
+        }
+      } catch {
+        teamName = "Takım";
+      }
+    }
+
+    const notifRef = db.collection("notifications").doc();
+    await notifRef.set({
+      teamId: effectiveTeamId,
+      teamName,
+      recipientUserId: effectiveRecipient,
+      targetType: reqData.targetType,
+      targetId: reqData.targetId,
+      title: reqData.title,
+      message: reqData.body,
+      body: reqData.body,
+      type: reqData.type,
+      deepLink: resolvedDeepLink,
+      senderName,
+      senderId: callerCtx.uid,
+      isRead: false,
+      dispatchedByServer: true,
+      createdAt: FieldValue.serverTimestamp()
+    });
+
+    let groups: GroupedTokenEntry[] = [];
+    if (reqData.targetType === "all") {
+      groups = await collectAllBroadcastTokenGroups(reqData.type);
+    } else if (reqData.targetType === "user") {
+      const allowed = await filterUsersByNotificationSettings([reqData.targetId], reqData.type);
+      groups = await collectGroupedTokensForUsers(allowed);
+    } else {
+      const memberships = await getTeamMemberships(reqData.targetId);
+      const rawUids = resolveTeamNotificationRecipients(
+        {
+          id: notifRef.id,
+          teamId: reqData.targetId,
+          type: reqData.type,
+          recipientUserId: "all",
+          actorId: callerCtx.uid
+        },
+        memberships
+      );
+      const allowed = await filterUsersByNotificationSettings(rawUids, reqData.type);
+      groups = await collectGroupedTokensForUsers(allowed);
+    }
+
+    const stats = await sendGroupedDataMessagesAndPrune(
+      {
+        id: notifRef.id,
+        teamId: effectiveTeamId,
+        teamName,
+        title: reqData.title,
+        message: reqData.body,
+        type: reqData.type,
+        targetId: reqData.targetId,
+        recipientUserId: effectiveRecipient,
+        actorId: callerCtx.uid
+      },
+      groups,
+      {
+        deepLink: resolvedDeepLink,
+        targetType: reqData.targetType
+      }
+    );
+
+    const logStatus = stats.failedCount > 0 && stats.sentCount === 0
+      ? "failed"
+      : (stats.failedCount > 0 ? "partial" : "sent");
+
+    await db.collection("notification_dispatch_logs").add({
+      notificationId: notifRef.id,
+      senderId: callerCtx.uid,
+      senderName,
+      title: reqData.title,
+      category: reqData.type,
+      targetType: reqData.targetType,
+      targetId: reqData.targetId,
+      deepLink: resolvedDeepLink,
+      targetDeviceCount: groups.length,
+      sentCount: stats.sentCount,
+      failedCount: stats.failedCount,
+      prunedCount: stats.prunedCount,
+      status: logStatus,
+      dedupeKey,
+      createdAt: FieldValue.serverTimestamp()
+    });
+
+    res.status(200).json({
+      ok: true,
+      notificationId: notifRef.id,
+      status: logStatus,
+      targetDeviceCount: groups.length,
+      sentCount: stats.sentCount,
+      failedCount: stats.failedCount,
+      prunedCount: stats.prunedCount
+    });
+  }
+);
+
 

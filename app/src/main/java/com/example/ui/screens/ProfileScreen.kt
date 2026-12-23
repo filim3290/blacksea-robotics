@@ -35,6 +35,7 @@ import androidx.compose.material.icons.filled.Gavel
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.LocationOn
+import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.PrivacyTip
 import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.Security
@@ -42,6 +43,7 @@ import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.WorkspacePremium
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Badge
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -125,6 +127,8 @@ fun ProfileScreen(
     onSwitchTeam: () -> Unit = {},
     accountCount: Int = 1,
     inactiveUnreadCount: Int = 0,
+    unreadNotificationsCount: Int = 0,
+    onOpenNotifications: (() -> Unit)? = null,
     onOpenAccountSwitcher: (() -> Unit)? = null,
     onConfirmDeleteAccount: () -> Unit = {},
     onSignOut: () -> Unit,
@@ -329,6 +333,77 @@ fun ProfileScreen(
                             fontWeight = FontWeight.Bold
                         )
                     }
+                }
+            }
+        }
+
+        if (onOpenNotifications != null) {
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onOpenNotifications)
+                    .testTag("profile_notification_center_button"),
+                shape = RoundedCornerShape(16.dp),
+                border = BorderStroke(1.dp, ext.cardBorder),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                elevation = CardDefaults.cardElevation(defaultElevation = if (ext.isDark) 2.dp else 1.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 60.dp)
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = ext.accentBlueContainer,
+                        modifier = Modifier.size(40.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Default.Notifications,
+                                contentDescription = "Bildirim Merkezi",
+                                tint = ext.accentBlue,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Bildirim Merkezi & Ayarlar",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = if (unreadNotificationsCount > 0) {
+                                "$unreadNotificationsCount okunmamış bildirim"
+                            } else {
+                                "Bildirimleri görüntüle ve kategori ayarlarını yönet"
+                            },
+                            fontSize = 11.sp,
+                            color = if (unreadNotificationsCount > 0) ext.accentBlue else ext.textSecondary
+                        )
+                    }
+                    if (unreadNotificationsCount > 0) {
+                        Badge(
+                            containerColor = ext.dangerSolid,
+                            contentColor = Color.White
+                        ) {
+                            Text(
+                                text = if (unreadNotificationsCount > 99) "99+" else "$unreadNotificationsCount",
+                                fontSize = 11.sp
+                            )
+                        }
+                    }
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                        contentDescription = "Aç",
+                        tint = ext.textMuted,
+                        modifier = Modifier.size(20.dp)
+                    )
                 }
             }
         }

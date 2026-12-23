@@ -11,8 +11,38 @@ data class NotificationCategorySettings(
     val calendarEnabled: Boolean = true,
     val inventoryEnabled: Boolean = true,
     val announcementsEnabled: Boolean = true,
+    val systemEnabled: Boolean = true,
     val updatesEnabled: Boolean = true
-)
+) {
+    fun toFirestoreMap(): Map<String, Any> = mapOf(
+        "announcements" to announcementsEnabled,
+        "teamNotifications" to announcementsEnabled,
+        "taskNotifications" to tasksEnabled,
+        "eventNotifications" to calendarEnabled,
+        "systemNotifications" to systemEnabled,
+        "chatNotifications" to chatEnabled,
+        "inventoryNotifications" to inventoryEnabled,
+        "updateNotifications" to updatesEnabled
+    )
+
+    companion object {
+        fun fromFirestoreMap(map: Map<String, Any?>?): NotificationCategorySettings {
+            if (map == null) return NotificationCategorySettings()
+            val teamOrAnnounce = (map["announcements"] as? Boolean)
+                ?: (map["teamNotifications"] as? Boolean)
+                ?: true
+            return NotificationCategorySettings(
+                chatEnabled = (map["chatNotifications"] as? Boolean) ?: true,
+                tasksEnabled = (map["taskNotifications"] as? Boolean) ?: true,
+                calendarEnabled = (map["eventNotifications"] as? Boolean) ?: true,
+                inventoryEnabled = (map["inventoryNotifications"] as? Boolean) ?: true,
+                announcementsEnabled = teamOrAnnounce,
+                systemEnabled = (map["systemNotifications"] as? Boolean) ?: true,
+                updatesEnabled = (map["updateNotifications"] as? Boolean) ?: true
+            )
+        }
+    }
+}
 
 object NotificationCategoryKey {
     const val ALL = "all"
@@ -21,14 +51,16 @@ object NotificationCategoryKey {
     const val INVENTORY = "inventory"
     const val CHAT = "chat"
     const val ANNOUNCEMENTS = "announcements"
+    const val SYSTEM = "system"
     const val UPDATES = "updates"
 
     fun categoryForType(type: String?): String {
         return when (type?.trim()?.lowercase().orEmpty()) {
             "task", "task_assigned", "task_updated", "task_overdue" -> TASKS
-            "calendar_event", "competition_reminder" -> CALENDAR
+            "calendar_event", "event", "competition_reminder" -> CALENDAR
             "low_stock" -> INVENTORY
             "message", "file" -> CHAT
+            "system" -> SYSTEM
             "update" -> UPDATES
             else -> ANNOUNCEMENTS
         }
@@ -40,6 +72,7 @@ object NotificationCategoryKey {
         INVENTORY -> "Envanter"
         CHAT -> "Sohbet & Dosya"
         ANNOUNCEMENTS -> "Duyuru & Takım"
+        SYSTEM -> "Sistem"
         UPDATES -> "Güncellemeler"
         else -> "Tümü"
     }
@@ -62,6 +95,7 @@ object NotificationPreferences {
             calendarEnabled = prefs.getBoolean(key(userId, NotificationCategoryKey.CALENDAR), true),
             inventoryEnabled = prefs.getBoolean(key(userId, NotificationCategoryKey.INVENTORY), true),
             announcementsEnabled = prefs.getBoolean(key(userId, NotificationCategoryKey.ANNOUNCEMENTS), true),
+            systemEnabled = prefs.getBoolean(key(userId, NotificationCategoryKey.SYSTEM), true),
             updatesEnabled = prefs.getBoolean(key(userId, NotificationCategoryKey.UPDATES), true)
         )
     }
@@ -74,6 +108,7 @@ object NotificationPreferences {
             .putBoolean(key(userId, NotificationCategoryKey.CALENDAR), settings.calendarEnabled)
             .putBoolean(key(userId, NotificationCategoryKey.INVENTORY), settings.inventoryEnabled)
             .putBoolean(key(userId, NotificationCategoryKey.ANNOUNCEMENTS), settings.announcementsEnabled)
+            .putBoolean(key(userId, NotificationCategoryKey.SYSTEM), settings.systemEnabled)
             .putBoolean(key(userId, NotificationCategoryKey.UPDATES), settings.updatesEnabled)
             .apply()
     }
@@ -84,6 +119,7 @@ object NotificationPreferences {
             NotificationCategoryKey.TASKS -> settings.tasksEnabled
             NotificationCategoryKey.CALENDAR -> settings.calendarEnabled
             NotificationCategoryKey.INVENTORY -> settings.inventoryEnabled
+            NotificationCategoryKey.SYSTEM -> settings.systemEnabled
             NotificationCategoryKey.UPDATES -> settings.updatesEnabled
             else -> settings.announcementsEnabled
         }

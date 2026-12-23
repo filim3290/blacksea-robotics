@@ -104,6 +104,7 @@ data class NotificationNavEvent(
     val roomId: String = "",
     val teamId: String = "",
     val targetUid: String = "",
+    val deepLink: String = "",
     val openUpdateDialog: Boolean = false,
     val nonce: Long = System.currentTimeMillis()
 )
@@ -168,17 +169,23 @@ class MainActivity : ComponentActivity() {
             ?: intent.getStringExtra("target_uids")?.split(",")?.firstOrNull()?.trim()
             ?: ""
         val targetUid = targetUidRaw.takeIf { it !in setOf("all", "managers", "platform_admins") }.orEmpty()
+        val deepLink = intent.getStringExtra(TeamNotificationDispatcher.EXTRA_DEEP_LINK)
+            ?: intent.getStringExtra("deepLink")
+            ?: intent.getStringExtra("deep_link")
+            ?: ""
         val openUpdate = intent.getBooleanExtra(TeamNotificationDispatcher.EXTRA_OPEN_UPDATE_DIALOG, false) ||
             intent.getStringExtra(TeamNotificationDispatcher.EXTRA_OPEN_UPDATE_DIALOG).equals("true", ignoreCase = true) ||
             intent.getStringExtra("open_update_dialog").equals("true", ignoreCase = true) ||
             intent.getStringExtra("openUpdateDialog").equals("true", ignoreCase = true) ||
-            notifType.equals("update", ignoreCase = true)
-        if (notifType.isNotBlank() || openUpdate) {
+            notifType.equals("update", ignoreCase = true) ||
+            deepLink.equals("update_dialog", ignoreCase = true)
+        if (notifType.isNotBlank() || deepLink.isNotBlank() || openUpdate) {
             pendingNavEvent.value = NotificationNavEvent(
                 type = notifType,
                 roomId = roomId,
                 teamId = teamId,
                 targetUid = targetUid,
+                deepLink = deepLink,
                 openUpdateDialog = openUpdate,
                 nonce = System.nanoTime()
             )
@@ -186,10 +193,13 @@ class MainActivity : ComponentActivity() {
             intent.removeExtra(TeamNotificationDispatcher.EXTRA_NOTIF_ROOM_ID)
             intent.removeExtra(TeamNotificationDispatcher.EXTRA_NOTIF_TEAM_ID)
             intent.removeExtra(TeamNotificationDispatcher.EXTRA_TARGET_UID)
+            intent.removeExtra(TeamNotificationDispatcher.EXTRA_DEEP_LINK)
             intent.removeExtra(TeamNotificationDispatcher.EXTRA_OPEN_UPDATE_DIALOG)
             intent.removeExtra("notif_type")
             intent.removeExtra("notif_room_id")
             intent.removeExtra("notif_team_id")
+            intent.removeExtra("deepLink")
+            intent.removeExtra("deep_link")
             intent.removeExtra("open_update_dialog")
             intent.removeExtra("type")
             intent.removeExtra("roomId")
@@ -693,6 +703,7 @@ fun AppContent(
             appVersionName = updateManager.getCurrentVersionName(),
             appVersionCode = updateManager.getCurrentVersionCode()
         )
+        activeRepository.fetchAndCacheNotificationSettings(context, uid)
         if (permissionGrantCount > 0) {
             BackgroundNotificationWorker.triggerImmediateSync(context)
         }

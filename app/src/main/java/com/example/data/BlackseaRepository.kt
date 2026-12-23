@@ -104,6 +104,9 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import com.example.notifications.NotificationCategorySettings
+import com.example.notifications.NotificationPreferences
+import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
@@ -113,6 +116,49 @@ import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+
+data class ManagedPushResult(
+    val ok: Boolean,
+    val sentCount: Int = 0,
+    val failedCount: Int = 0,
+    val prunedCount: Int = 0,
+    val deduplicated: Boolean = false,
+    val usedClientFallback: Boolean = false,
+    val notificationId: String = "",
+    val errorMessage: String = ""
+) {
+    companion object {
+        fun fromJson(statusCode: Int, rawBody: String): ManagedPushResult {
+            val json = try {
+                if (rawBody.isNotBlank()) JSONObject(rawBody) else null
+            } catch (_: Exception) {
+                null
+            }
+            if (statusCode in 200..299 && (json?.optBoolean("ok", true) != false)) {
+                return ManagedPushResult(
+                    ok = true,
+                    sentCount = json?.optInt("sentCount", 0) ?: 0,
+                    failedCount = json?.optInt("failedCount", 0) ?: 0,
+                    prunedCount = json?.optInt("prunedCount", 0) ?: 0,
+                    deduplicated = json?.optBoolean("deduplicated", false) ?: false,
+                    notificationId = json?.optString("notificationId", "").orEmpty()
+                )
+            }
+            val serverMsg = json?.optString("error", "").orEmpty()
+            val friendlyMsg = when (statusCode) {
+                401 -> "Oturum doğrulanamadı. Lütfen yeniden giriş yapın."
+                403 -> serverMsg.ifBlank { "Bu bildirim gönderimi için yetkiniz bulunmuyor." }
+                429 -> "Çok fazla bildirim gönderdiniz. Lütfen bir dakika bekleyin."
+                404 -> "Bildirim sunucu servisi (Cloud Functions) henüz yayınlanmamış."
+                else -> serverMsg.ifBlank { "Bildirim gönderilemedi (kod: $statusCode)." }
+            }
+            return ManagedPushResult(
+                ok = false,
+                errorMessage = friendlyMsg
+            )
+        }
+    }
+}
 
 class RecentLoginRequiredException : Exception(
     "Güvenlik nedeniyle hesabınızı silmeden önce Google ile oturumunuzu yeniden doğrulamanız gerekiyor."
@@ -3839,12 +3885,19 @@ class BlackseaRepository(
                 ?: FirebaseMessaging.getInstance().token.await().trim()
             if (token.length < 20) return
             val docId = computeFcmTokenDocId(token)
+            val prefs = (context ?: safeContextOrNull)?.getSharedPreferences("bsr_fcm_prefs", Context.MODE_PRIVATE)
+            val createdFlagKey = "token_created_${uid}_$docId"
             val payload = mutableMapOf<String, Any>(
                 "token" to token,
                 "userId" to uid,
                 "platform" to "android",
-                "updatedAt" to FieldValue.serverTimestamp()
+                "isActive" to true,
+                "updatedAt" to FieldValue.serverTimestamp(),
+                "lastUpdatedAt" to FieldValue.serverTimestamp()
             )
+            if (prefs?.getBoolean(createdFlagKey, false) != true) {
+                payload["createdAt"] = FieldValue.serverTimestamp()
+            }
             if (appVersionName.isNotBlank()) {
                 payload["appVersionName"] = appVersionName.take(40)
             }
@@ -3858,15 +3911,177 @@ class BlackseaRepository(
                 .set(payload, SetOptions.merge())
                 .await()
 
-            (context ?: safeContextOrNull)?.getSharedPreferences("bsr_fcm_prefs", Context.MODE_PRIVATE)
-                ?.edit()
+            prefs?.edit()
                 ?.putString("last_token_doc_id_$uid", docId)
+                ?.putBoolean(createdFlagKey, true)
                 ?.apply()
         } catch (ce: CancellationException) {
             throw ce
         } catch (e: Exception) {
             logDebugWarn("Repository", "FCM token sync skipped", e)
         }
+    }
+
+    suspend fun saveNotificationSettings(
+        userId: String,
+        settings: NotificationCategorySettings
+    ) {
+        val uid = userId.trim()
+        if (uid.isBlank() || auth.currentUser?.uid != uid) return
+        try {
+            val payload = settings.toFirestoreMap().toMutableMap().apply {
+                put("updatedAt", FieldValue.serverTimestamp())
+            }
+            db.collection("users")
+                .document(uid)
+                .collection("notificationSettings")
+                .document("preferences")
+                .set(payload, SetOptions.merge())
+                .await()
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            logDebugWarn("Repository", "Could not sync notificationSettings to Firestore", e)
+        }
+    }
+
+    suspend fun fetchAndCacheNotificationSettings(
+        context: Context,
+        userId: String
+    ): NotificationCategorySettings {
+        val uid = userId.trim()
+        val local = NotificationPreferences.getSettings(context, uid)
+        if (uid.isBlank() || auth.currentUser?.uid != uid) return local
+        return try {
+            val doc = db.collection("users")
+                .document(uid)
+                .collection("notificationSettings")
+                .document("preferences")
+                .get()
+                .await()
+            if (doc.exists()) {
+                val remote = NotificationCategorySettings.fromFirestoreMap(doc.data)
+                NotificationPreferences.saveSettings(context, uid, remote)
+                remote
+            } else {
+                local
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            logDebugWarn("Repository", "Could not fetch notificationSettings from Firestore", e)
+            local
+        }
+    }
+
+    suspend fun sendManagedPushNotification(
+        title: String,
+        body: String,
+        type: String,
+        targetType: String,
+        targetId: String = "",
+        deepLink: String = "",
+        idempotencyKey: String = "",
+        senderName: String = "",
+        teamName: String = "BlackSea Robotics",
+        alsoCreateAnnouncement: Boolean = false
+    ): ManagedPushResult {
+        val currentUser = auth.currentUser
+            ?: return ManagedPushResult(ok = false, errorMessage = "Bildirim göndermek için giriş yapmalısınız.")
+        val cleanTitle = title.trim().take(120)
+        val cleanBody = body.trim().take(1000)
+        if (cleanTitle.length < 2 || cleanBody.length < 2) {
+            return ManagedPushResult(ok = false, errorMessage = "Başlık ve mesaj en az 2 karakter olmalıdır.")
+        }
+        val cleanTargetType = targetType.trim().lowercase()
+        val cleanTargetId = targetId.trim()
+        val effectiveIdempotency = idempotencyKey.trim().ifBlank { UUID.randomUUID().toString() }
+
+        val idToken = try {
+            currentUser.getIdToken(false).await()?.token.orEmpty()
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            return ManagedPushResult(ok = false, errorMessage = "Kimlik doğrulama anahtarı alınamadı.")
+        }
+        if (idToken.isBlank()) {
+            return ManagedPushResult(ok = false, errorMessage = "Oturum doğrulanamadı. Lütfen yeniden giriş yapın.")
+        }
+
+        val jsonPayload = JSONObject().apply {
+            put("title", cleanTitle)
+            put("body", cleanBody)
+            put("type", type.trim().lowercase())
+            put("targetType", cleanTargetType)
+            if (cleanTargetId.isNotBlank()) put("targetId", cleanTargetId)
+            if (deepLink.isNotBlank()) put("deepLink", deepLink.trim())
+            put("idempotencyKey", effectiveIdempotency)
+        }.toString()
+
+        var statusCode = 0
+        var responseBody = ""
+        try {
+            withContext(Dispatchers.IO) {
+                val req = Request.Builder()
+                    .url("https://us-central1-gen-lang-client-0922417463.cloudfunctions.net/sendManagedNotification")
+                    .post(jsonPayload.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                    .header("Authorization", "Bearer $idToken")
+                    .build()
+                accountDeleteHttpClient.newCall(req).execute().use { resp ->
+                    statusCode = resp.code
+                    responseBody = resp.body?.string().orEmpty()
+                }
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            logDebugWarn("Repository", "sendManagedNotification unreachable", e)
+            return ManagedPushResult(
+                ok = false,
+                errorMessage = "Bildirim sunucusuna ulaşılamadı. İnternet bağlantınızı ve Cloud Functions kurulumunu kontrol edin."
+            )
+        }
+
+        if (statusCode == 404 && cleanTargetType == "team" && cleanTargetId.isNotBlank()) {
+            return try {
+                sendBroadcastNotification(
+                    title = cleanTitle,
+                    message = cleanBody,
+                    senderName = senderName.ifBlank { currentUser.displayName ?: "Yönetici" },
+                    teamId = cleanTargetId,
+                    teamName = teamName
+                )
+                ManagedPushResult(
+                    ok = true,
+                    usedClientFallback = true,
+                    errorMessage = "Sunucu FCM fonksiyonu henüz yayınlanmadığı için yalnızca uygulama içi takım bildirimi kaydedildi."
+                )
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                ManagedPushResult(ok = false, errorMessage = "Takım bildirimi kaydedilemedi: ${e.localizedMessage.orEmpty()}")
+            }
+        }
+
+        val parsed = ManagedPushResult.fromJson(statusCode, responseBody)
+        if (parsed.ok && alsoCreateAnnouncement && cleanTargetType == "team" && cleanTargetId.isNotBlank() && !parsed.deduplicated) {
+            try {
+                addAnnouncement(
+                    title = cleanTitle,
+                    content = cleanBody,
+                    authorName = senderName.ifBlank { currentUser.displayName ?: "Yönetici" },
+                    isPinned = false,
+                    sendNotification = false,
+                    teamId = cleanTargetId,
+                    teamName = teamName
+                )
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                logDebugWarn("Repository", "Announcement mirror after managed push skipped", e)
+            }
+        }
+        return parsed
     }
 
     suspend fun unregisterCurrentFcmToken(context: Context? = safeContextOrNull) {
@@ -4105,18 +4320,30 @@ class BlackseaRepository(
         senderName: String = "",
         senderId: String = auth.currentUser?.uid ?: "",
         teamId: String = PLATFORM_MAIN_TEAM_ID,
-        teamName: String = "BlackSea Robotics"
+        teamName: String = "BlackSea Robotics",
+        targetType: String = "",
+        deepLink: String = ""
     ) {
         val docRef = db.collection("notifications").document()
+        val resolvedTargetType = targetType.trim().ifBlank {
+            when (recipientUserId) {
+                "all" -> if (teamId == "platform") "all" else "team"
+                "managers", "platform_admins" -> "role"
+                else -> "user"
+            }
+        }
         val payload = mapOf(
             "teamId" to teamId.ifBlank { PLATFORM_MAIN_TEAM_ID },
             "teamName" to teamName,
             "recipientUserId" to recipientUserId,
             "title" to title,
             "message" to message,
+            "body" to message,
             "type" to type,
+            "targetType" to resolvedTargetType,
             "targetId" to targetId,
             "targetRoomId" to targetRoomId,
+            "deepLink" to deepLink,
             "senderName" to senderName,
             "senderId" to senderId,
             "isRead" to false,

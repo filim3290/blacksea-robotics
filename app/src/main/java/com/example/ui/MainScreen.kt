@@ -415,8 +415,97 @@ fun MainScreen(
         }
     }
 
-    fun navigateForNotification(type: String, roomId: String, targetTeamId: String) {
+    fun resolveSafeDeepLink(rawDeepLink: String): Boolean {
+        val clean = rawDeepLink.trim()
+        if (clean.isBlank()) return false
+        val lowerLink = clean.lowercase()
+        // Reject external URLs and script schemes strictly
+        if ("://" in lowerLink || lowerLink.startsWith("javascript:") || lowerLink.startsWith("data:") || lowerLink.startsWith("intent:")) {
+            return false
+        }
+        val key = lowerLink.substringBefore(":")
+        val arg = clean.substringAfter(":", "").trim()
+        return when (key) {
+            "update_dialog", "update" -> {
+                availableUpdate?.let { onShowUpdateDialog(it) }
+                true
+            }
+            "system", "announcements", "home" -> {
+                currentTab = NavItem.HOME
+                true
+            }
+            "tasks", "task" -> {
+                workspaceInitialSection = "tasks"
+                currentTab = NavItem.WORKSPACE
+                true
+            }
+            "calendar", "event", "events", "competition" -> {
+                workspaceInitialSection = "calendar"
+                currentTab = NavItem.WORKSPACE
+                true
+            }
+            "inventory" -> {
+                workspaceInitialSection = "inventory"
+                currentTab = NavItem.WORKSPACE
+                true
+            }
+            "rooms", "room", "chat" -> {
+                selectedRoomIdForNavigation = arg.ifBlank { "general" }
+                currentTab = NavItem.ROOMS
+                true
+            }
+            "files", "file" -> {
+                materialsInitialSection = "files"
+                currentTab = NavItem.MATERIALS
+                true
+            }
+            "ideas", "idea" -> {
+                materialsInitialSection = "ideas"
+                currentTab = NavItem.MATERIALS
+                true
+            }
+            "teams", "team", "invite", "invites" -> {
+                currentTab = NavItem.TEAMS
+                true
+            }
+            "profile", "support" -> {
+                currentTab = NavItem.PROFILE
+                true
+            }
+            "admin" -> {
+                val section = arg.lowercase()
+                if (isPlatformAdmin || membershipsByTeam[activeTeamId]?.isManagerInTeam() == true) {
+                    adminInitialSection = when (section) {
+                        "applications", "approvals", "members", "moderation", "support", "teams", "broadcast" -> section
+                        else -> if (isPlatformAdmin) "applications" else "members"
+                    }
+                    currentTab = NavItem.ADMIN
+                } else {
+                    currentTab = NavItem.HOME
+                }
+                true
+            }
+            else -> false
+        }
+    }
+
+    fun navigateForNotification(
+        type: String,
+        roomId: String,
+        targetTeamId: String,
+        deepLink: String = ""
+    ) {
         val lower = type.lowercase()
+        if (lower == "team_invite_received" || lower == "team_invite" || lower == "member_rejected") {
+            currentTab = NavItem.TEAMS
+            return
+        }
+        if (lower == "system") {
+            if (!resolveSafeDeepLink(deepLink)) {
+                currentTab = NavItem.HOME
+            }
+            return
+        }
         when (lower) {
             "team_application_pending", "team_appeal" -> {
                 if (isPlatformAdmin) {
@@ -523,16 +612,32 @@ fun MainScreen(
                     currentTab = NavItem.HOME
                 }
             }
+            "member_approved" -> {
+                currentTab = NavItem.HOME
+            }
+            "announcement", "broadcast", "team_notification" -> {
+                if (!resolveSafeDeepLink(deepLink)) {
+                    currentTab = NavItem.HOME
+                }
+            }
+            "event" -> {
+                workspaceInitialSection = "calendar"
+                currentTab = NavItem.WORKSPACE
+            }
             "support_reply" -> currentTab = NavItem.PROFILE
-            else -> currentTab = NavItem.HOME
+            else -> {
+                if (!resolveSafeDeepLink(deepLink)) {
+                    currentTab = NavItem.HOME
+                }
+            }
         }
     }
 
     LaunchedEffect(notificationNavEvent?.nonce, currentUserProfile, activeTeamIds) {
         val event = notificationNavEvent ?: return@LaunchedEffect
         if (currentUserProfile == null) return@LaunchedEffect
-        if (!event.openUpdateDialog && event.type.isNotBlank()) {
-            navigateForNotification(event.type, event.roomId, event.teamId)
+        if (!event.openUpdateDialog && (event.type.isNotBlank() || event.deepLink.isNotBlank())) {
+            navigateForNotification(event.type, event.roomId, event.teamId, event.deepLink)
             onConsumeNotificationNav()
         }
     }
@@ -1227,6 +1332,8 @@ fun MainScreen(
                                 onSignOut = onSignOut,
                                 accountCount = accountCount,
                                 inactiveUnreadCount = inactiveUnreadCount,
+                                unreadNotificationsCount = unreadNotificationsCount,
+                                onOpenNotifications = { showNotificationsDialog = true },
                                 onOpenAccountSwitcher = onOpenAccountSwitcher,
                                 onConfirmDeleteAccount = onConfirmDeleteAccount,
                                 onAccountDeleted = onAccountDeleted
@@ -1260,7 +1367,17 @@ fun MainScreen(
                     },
                     onNotificationClick = { notif ->
                         showNotificationsDialog = false
-                        navigateForNotification(notif.type, notif.targetRoomId, notif.effectiveTeamId())
+                        navigateForNotification(
+                            type = notif.type,
+                            roomId = notif.targetRoomId,
+                            targetTeamId = notif.effectiveTeamId(),
+                            deepLink = notif.deepLink
+                        )
+                    },
+                    onSaveCategorySettings = { updated ->
+                        scope.launch {
+                            repository.saveNotificationSettings(currentUserId, updated)
+                        }
                     },
                     onMarkAllAsRead = {
                         if (availableUpdate != null) {
@@ -1321,6 +1438,8 @@ private fun ScreenContent(
     onTeamDeleted: () -> Unit = onSwitchTeam,
     accountCount: Int = 1,
     inactiveUnreadCount: Int = 0,
+    unreadNotificationsCount: Int = 0,
+    onOpenNotifications: (() -> Unit)? = null,
     onOpenAccountSwitcher: (() -> Unit)? = null,
     onConfirmDeleteAccount: () -> Unit = {},
     onSignOut: () -> Unit,
@@ -1417,6 +1536,8 @@ private fun ScreenContent(
                 onSwitchTeam = onSwitchTeam,
                 accountCount = accountCount,
                 inactiveUnreadCount = inactiveUnreadCount,
+                unreadNotificationsCount = unreadNotificationsCount,
+                onOpenNotifications = onOpenNotifications,
                 onOpenAccountSwitcher = onOpenAccountSwitcher,
                 onConfirmDeleteAccount = onConfirmDeleteAccount,
                 onSignOut = onSignOut,
@@ -1437,6 +1558,7 @@ fun TeamNotificationsDialog(
     onDismiss: () -> Unit,
     onMarkAsRead: (String) -> Unit,
     onNotificationClick: (TeamNotification) -> Unit = {},
+    onSaveCategorySettings: (NotificationCategorySettings) -> Unit = {},
     onMarkAllAsRead: () -> Unit
 ) {
     val context = LocalContext.current
@@ -1569,6 +1691,7 @@ fun TeamNotificationsDialog(
                     NotificationCategoryKey.INVENTORY,
                     NotificationCategoryKey.CHAT,
                     NotificationCategoryKey.ANNOUNCEMENTS,
+                    NotificationCategoryKey.SYSTEM,
                     NotificationCategoryKey.UPDATES
                 )
                 Row(
@@ -1852,7 +1975,7 @@ fun TeamNotificationsDialog(
                                             }
                                             Spacer(modifier = Modifier.height(2.dp))
                                             Text(
-                                                text = notif.message,
+                                                text = notif.effectiveBody(),
                                                 fontSize = 12.sp,
                                                 color = ext.textSecondary
                                             )
@@ -1908,26 +2031,37 @@ fun TeamNotificationsDialog(
                     NotificationPrefRow("Görev & Hatırlatmalar", categorySettings.tasksEnabled) { checked ->
                         categorySettings = categorySettings.copy(tasksEnabled = checked)
                         NotificationPreferences.saveSettings(context, currentUserId, categorySettings)
+                        onSaveCategorySettings(categorySettings)
                     }
                     NotificationPrefRow("Takvim & Yarışma", categorySettings.calendarEnabled) { checked ->
                         categorySettings = categorySettings.copy(calendarEnabled = checked)
                         NotificationPreferences.saveSettings(context, currentUserId, categorySettings)
+                        onSaveCategorySettings(categorySettings)
                     }
                     NotificationPrefRow("Envanter & Kritik Stok", categorySettings.inventoryEnabled) { checked ->
                         categorySettings = categorySettings.copy(inventoryEnabled = checked)
                         NotificationPreferences.saveSettings(context, currentUserId, categorySettings)
+                        onSaveCategorySettings(categorySettings)
                     }
                     NotificationPrefRow("Sohbet & Dosya", categorySettings.chatEnabled) { checked ->
                         categorySettings = categorySettings.copy(chatEnabled = checked)
                         NotificationPreferences.saveSettings(context, currentUserId, categorySettings)
+                        onSaveCategorySettings(categorySettings)
                     }
-                    NotificationPrefRow("Duyurular", categorySettings.announcementsEnabled) { checked ->
+                    NotificationPrefRow("Duyurular & Takım", categorySettings.announcementsEnabled) { checked ->
                         categorySettings = categorySettings.copy(announcementsEnabled = checked)
                         NotificationPreferences.saveSettings(context, currentUserId, categorySettings)
+                        onSaveCategorySettings(categorySettings)
+                    }
+                    NotificationPrefRow("Sistem Duyuruları", categorySettings.systemEnabled) { checked ->
+                        categorySettings = categorySettings.copy(systemEnabled = checked)
+                        NotificationPreferences.saveSettings(context, currentUserId, categorySettings)
+                        onSaveCategorySettings(categorySettings)
                     }
                     NotificationPrefRow("Uygulama Güncellemeleri", categorySettings.updatesEnabled) { checked ->
                         categorySettings = categorySettings.copy(updatesEnabled = checked)
                         NotificationPreferences.saveSettings(context, currentUserId, categorySettings)
+                        onSaveCategorySettings(categorySettings)
                     }
                 }
             },

@@ -59,6 +59,7 @@ object TeamNotificationDispatcher {
     const val EXTRA_NOTIF_ROOM_ID = "notif_room_id"
     const val EXTRA_NOTIF_TEAM_ID = "notif_team_id"
     const val EXTRA_TARGET_UID = "target_uid"
+    const val EXTRA_DEEP_LINK = "deep_link"
     const val EXTRA_OPEN_UPDATE_DIALOG = "open_update_dialog"
 
     private val dispatchLock = Any()
@@ -802,7 +803,8 @@ object TeamNotificationDispatcher {
         teamName: String = "",
         roomId: String = "",
         openUpdateDialog: Boolean = false,
-        accountLabel: String = ""
+        accountLabel: String = "",
+        deepLink: String = ""
     ): Boolean {
         val appCtx = context.applicationContext
         if (!hasNotificationPermission(appCtx)) return false
@@ -812,6 +814,10 @@ object TeamNotificationDispatcher {
         val cleanRoomId = roomId.trim()
         val isChat = cleanType.lowercase() in setOf("message", "mention", "reply") && cleanRoomId.isNotBlank()
         val uid = currentUserId.orEmpty().trim()
+
+        if (!NotificationPreferences.isCategoryEnabledForType(appCtx, uid, cleanType)) {
+            return false
+        }
 
         if (isChat && isActivelyChattingInRoom(normalizeRoomKey(cleanRoomId), cleanTeamId, uid)) {
             return false
@@ -843,6 +849,7 @@ object TeamNotificationDispatcher {
                 putExtra(EXTRA_NOTIF_ROOM_ID, cleanRoomId)
                 putExtra(EXTRA_NOTIF_TEAM_ID, cleanTeamId)
                 putExtra(EXTRA_TARGET_UID, if (isUpdate) "" else uid)
+                putExtra(EXTRA_DEEP_LINK, deepLink.trim())
                 putExtra(EXTRA_OPEN_UPDATE_DIALOG, isUpdate)
             }
             val pendingIntent = PendingIntent.getActivity(

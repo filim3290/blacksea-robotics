@@ -950,9 +950,12 @@ data class TeamNotification(
     val recipientUserId: String = "", // "all", "managers", "platform_admins", or specific userId
     val title: String = "",
     val message: String = "",
-    val type: String = "", // "member_pending", "member_approved", "new_member", "message", "file", "idea", "comment", "announcement", "broadcast", "update", "team_application_pending", "team_application_approved", "team_application_rejected"
+    val body: String = "",
+    val type: String = "", // "member_pending", "member_approved", "new_member", "message", "file", "idea", "comment", "announcement", "broadcast", "update", "system", "team_invite_received", "team_application_pending", "team_application_approved", "team_application_rejected"
+    val targetType: String = "",
     val targetId: String = "",
     val targetRoomId: String = "",
+    val deepLink: String = "",
     @get:PropertyName("isRead") @field:PropertyName("isRead") val isRead: Boolean = false,
     val readBy: List<String> = emptyList(),
     val senderId: String = "",
@@ -960,6 +963,8 @@ data class TeamNotification(
     @ServerTimestamp val createdAt: Timestamp? = null
 ) {
     fun effectiveTeamId(): String = teamId.ifBlank { PLATFORM_MAIN_TEAM_ID }
+
+    fun effectiveBody(): String = message.ifBlank { body }
 
     fun isReadBy(userId: String): Boolean {
         if (isRead) return true

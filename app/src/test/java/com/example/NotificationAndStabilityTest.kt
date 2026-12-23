@@ -982,4 +982,118 @@ class NotificationAndStabilityTest {
             context.getSharedPreferences("bsr_update_prefs", Context.MODE_PRIVATE).edit().clear().commit()
         }
     }
+
+    @Test
+    fun `notificationSettings Firestore round trip preserves system toggle and mandatory alerts stay enabled`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val uid = "prefs_user_${System.nanoTime()}"
+        val original = com.example.notifications.NotificationCategorySettings(
+            chatEnabled = false,
+            tasksEnabled = true,
+            calendarEnabled = false,
+            inventoryEnabled = true,
+            announcementsEnabled = false,
+            systemEnabled = false,
+            updatesEnabled = true
+        )
+        val firestoreMap = original.toFirestoreMap()
+        val restored = com.example.notifications.NotificationCategorySettings.fromFirestoreMap(firestoreMap)
+        assertEquals(original, restored)
+        assertFalse(com.example.notifications.NotificationPreferences.isTypeEnabled(restored, "system"))
+        assertFalse(com.example.notifications.NotificationPreferences.isTypeEnabled(restored, "announcement"))
+        assertTrue(com.example.notifications.NotificationPreferences.isTypeEnabled(restored, "task_assigned"))
+        assertTrue(com.example.notifications.NotificationPreferences.isTypeEnabled(restored, "update"))
+
+        com.example.notifications.NotificationPreferences.saveSettings(context, uid, original)
+        // Mandatory workflow alert bypasses disabled announcement/team toggle
+        assertTrue(com.example.notifications.NotificationPreferences.isCategoryEnabledForType(context, uid, "member_pending"))
+        assertTrue(com.example.notifications.NotificationPreferences.isCategoryEnabledForType(context, uid, "team_application_approved"))
+        assertFalse(com.example.notifications.NotificationPreferences.isCategoryEnabledForType(context, uid, "system"))
+    }
+
+    @Test
+    fun `dispatchRemoteNotification respects disabled category preferences and attaches deepLink extra`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val app = context.applicationContext as Application
+        Shadows.shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        val notifManager = context.getSystemService(NotificationManager::class.java)!!
+        val shadowNm = Shadows.shadowOf(notifManager)
+        notifManager.cancelAll()
+
+        val uid = "prefs_fcm_${System.nanoTime()}"
+        try {
+            com.example.notifications.NotificationPreferences.saveSettings(
+                context,
+                uid,
+                com.example.notifications.NotificationCategorySettings(systemEnabled = false)
+            )
+            // Disabled system category should be suppressed on device too
+            assertFalse(
+                TeamNotificationDispatcher.dispatchRemoteNotification(
+                    context = context,
+                    currentUserId = uid,
+                    notifId = "sys_disabled_1",
+                    type = "system",
+                    title = "Bakım Duyurusu",
+                    body = "Test",
+                    teamId = "platform",
+                    deepLink = "system"
+                )
+            )
+            assertEquals(0, shadowNm.size())
+
+            // Enabled task category dispatches and forwards deep_link extra on tap intent
+            assertTrue(
+                TeamNotificationDispatcher.dispatchRemoteNotification(
+                    context = context,
+                    currentUserId = uid,
+                    notifId = "task_dl_1",
+                    type = "task_assigned",
+                    title = "Yeni Görev",
+                    body = "Sensör kalibrasyonu",
+                    teamId = "team_alpha",
+                    deepLink = "tasks:t123"
+                )
+            )
+            assertEquals(1, shadowNm.size())
+            val posted = shadowNm.allNotifications.first()
+            val pendingIntentShadow = Shadows.shadowOf(posted.contentIntent)
+            assertEquals(
+                "tasks:t123",
+                pendingIntentShadow.savedIntent.getStringExtra(TeamNotificationDispatcher.EXTRA_DEEP_LINK)
+            )
+        } finally {
+            TeamNotificationDispatcher.clearUserSyncState(context, uid)
+            notifManager.cancelAll()
+        }
+    }
+
+    @Test
+    fun `ManagedPushResult parses success, dedupe, and Turkish error responses accurately`() {
+        val ok = com.example.data.ManagedPushResult.fromJson(
+            200,
+            """{"ok":true,"sentCount":4,"failedCount":1,"prunedCount":2,"deduplicated":false,"notificationId":"n1"}"""
+        )
+        assertTrue(ok.ok)
+        assertEquals(4, ok.sentCount)
+        assertEquals(1, ok.failedCount)
+        assertEquals(2, ok.prunedCount)
+        assertFalse(ok.deduplicated)
+        assertEquals("n1", ok.notificationId)
+
+        val forbidden = com.example.data.ManagedPushResult.fromJson(403, "{}")
+        assertFalse(forbidden.ok)
+        assertTrue(forbidden.errorMessage.contains("yetkiniz"))
+
+        val rateLimited = com.example.data.ManagedPushResult.fromJson(429, "{}")
+        assertFalse(rateLimited.ok)
+        assertTrue(rateLimited.errorMessage.contains("dakika"))
+
+        val missingFn = com.example.data.ManagedPushResult.fromJson(404, "")
+        assertFalse(missingFn.ok)
+        assertTrue(missingFn.errorMessage.contains("Cloud Functions"))
+
+        val serverOnlyNotif = TeamNotification(id = "n_srv", message = "", body = "Sunucu mesajı")
+        assertEquals("Sunucu mesajı", serverOnlyNotif.effectiveBody())
+    }
 }

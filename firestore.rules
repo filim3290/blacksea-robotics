@@ -428,8 +428,27 @@ service cloud.firestore {
           request.resource.data.token.size() <= 4096 &&
           request.resource.data.userId == userId &&
           (!('platform' in request.resource.data) || request.resource.data.platform in ['android', 'ios', 'web']) &&
+          (!('isActive' in request.resource.data) || request.resource.data.isActive is bool) &&
+          (!('createdAt' in request.resource.data) || request.resource.data.createdAt is timestamp) &&
+          (!('lastUpdatedAt' in request.resource.data) || request.resource.data.lastUpdatedAt is timestamp) &&
           (!('appVersionName' in request.resource.data) || (request.resource.data.appVersionName is string && request.resource.data.appVersionName.size() <= 40)) &&
           (!('appVersionCode' in request.resource.data) || (request.resource.data.appVersionCode is int && request.resource.data.appVersionCode >= 0));
+        allow delete: if isOwner(userId) || isPlatformAdmin();
+      }
+
+      match /notificationSettings/{settingId} {
+        allow read: if isOwner(userId) || isPlatformAdmin();
+        allow create, update: if isOwner(userId) &&
+          isValidId(settingId) &&
+          isOptBool(request.resource.data, 'announcements') &&
+          isOptBool(request.resource.data, 'teamNotifications') &&
+          isOptBool(request.resource.data, 'taskNotifications') &&
+          isOptBool(request.resource.data, 'eventNotifications') &&
+          isOptBool(request.resource.data, 'systemNotifications') &&
+          isOptBool(request.resource.data, 'chatNotifications') &&
+          isOptBool(request.resource.data, 'inventoryNotifications') &&
+          isOptBool(request.resource.data, 'updateNotifications') &&
+          (!('updatedAt' in request.resource.data) || request.resource.data.updatedAt is timestamp);
         allow delete: if isOwner(userId) || isPlatformAdmin();
       }
     }
@@ -865,7 +884,9 @@ service cloud.firestore {
         (!('teamId' in resource.data) && isActiveTeamMember('blacksea_robotics'))
       );
 
-      allow create: if isAuthenticated() && (
+      allow create: if isAuthenticated() &&
+        request.resource.data.get('dispatchedByServer', false) != true &&
+        (isPlatformAdmin() || (request.resource.data.get('type', '') != 'system' && request.resource.data.get('teamId', '') != 'platform')) && (
         (('teamId' in request.resource.data && isActiveTeamMember(request.resource.data.teamId) && request.resource.data.get('senderId', '') == request.auth.uid) ||
          (!('teamId' in request.resource.data) && isActiveTeamMember('blacksea_robotics'))) ||
         (request.resource.data.get('type', '') == 'member_pending' &&
@@ -909,6 +930,20 @@ service cloud.firestore {
         (!('teamId' in resource.data) && isTeamManager('blacksea_robotics')) ||
         isPlatformAdmin()
       );
+    }
+
+    // --- SERVER-ONLY FCM DISPATCH AUDIT, RATE LIMITS & DEDUPE ---
+    match /notification_dispatch_logs/{logId} {
+      allow read: if isAuthenticated() && (isPlatformAdmin() || resource.data.senderId == request.auth.uid);
+      allow write: if false;
+    }
+
+    match /notification_rate_limits/{uid} {
+      allow read, write: if false;
+    }
+
+    match /fcm_dispatch_dedupe/{dedupeKey} {
+      allow read, write: if false;
     }
 
     // --- APP CONFIG & UPDATES ---

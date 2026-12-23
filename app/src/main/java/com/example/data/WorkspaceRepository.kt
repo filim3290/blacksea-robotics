@@ -800,19 +800,22 @@ class WorkspaceRepository(val baseRepo: BlackseaRepository) {
         }
         return try {
             if (isCreate) docRef.set(payload).await() else docRef.update(payload).await()
-            if (isCreate && notifyTeam) {
+            if (notifyTeam) {
                 val dateFmt = SimpleDateFormat("dd MMM HH:mm", Locale.forLanguageTag("tr-TR"))
                 val dateStr = if (event.dateTimeMs > 0L) dateFmt.format(Date(event.dateTimeMs)) else "Yakında"
+                val titlePrefix = if (isCreate) "Yeni Takım Etkinliği" else "Takım Etkinliği Güncellendi"
                 baseRepo.createNotification(
                     recipientUserId = "all",
-                    title = "Yeni Takım Etkinliği: $cleanTitle",
+                    title = "$titlePrefix: $cleanTitle",
                     message = "${CalendarEventType.displayName(event.eventType)} • $dateStr${if (event.location.isNotBlank()) " • ${event.location}" else ""}",
                     type = "calendar_event",
                     targetId = docRef.id,
                     senderName = event.createdByName,
                     senderId = uid,
                     teamId = cleanTeamId,
-                    teamName = teamName
+                    teamName = teamName,
+                    targetType = "team",
+                    deepLink = "calendar:${docRef.id}"
                 )
             }
             Result.success(docRef.id)

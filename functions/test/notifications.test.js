@@ -257,3 +257,76 @@ test("shouldSendAppUpdatePush triggers only when versionCode or versionName adva
   assert.equal(next.dedupeKey, "app_update_14_1.0.13");
 });
 
+const authLibPath = path.join(__dirname, "..", "lib", "notificationAuth.js");
+const authSrcPath = path.join(__dirname, "..", "src", "notificationAuth.ts");
+const notificationAuthModule = fs.existsSync(authLibPath) ? require(authLibPath) : require(authSrcPath);
+const {
+  authorizeManagedNotification,
+  isNotificationEnabledForUserSettings,
+  evaluateRateLimit,
+  isValidDeepLink
+} = notificationAuthModule;
+
+test("authorizeManagedNotification enforces admin, captain, teacher, and regular user role matrix", () => {
+  const admin = { uid: "adm", isPlatformAdmin: true, isAuthorizedTeacher: false, managedTeamIds: [], authorizedTeamIds: [] };
+  const captain = { uid: "cap", isPlatformAdmin: false, isAuthorizedTeacher: false, managedTeamIds: ["team_a"], authorizedTeamIds: ["team_a"] };
+  const teacher = { uid: "tch", isPlatformAdmin: false, isAuthorizedTeacher: true, managedTeamIds: [], authorizedTeamIds: ["team_a"], teacherReachableUserIds: ["u_in_a"] };
+  const member = { uid: "mem", isPlatformAdmin: false, isAuthorizedTeacher: false, managedTeamIds: [], authorizedTeamIds: [] };
+
+  // Admin can send broadcast & system alerts
+  assert.equal(authorizeManagedNotification(admin, { title: "Bakım", body: "Planlı bakım", type: "system", targetType: "all" }).allowed, true);
+  assert.equal(authorizeManagedNotification(admin, { title: "Özel", body: "Selam", type: "announcement", targetType: "user", targetId: "u1" }).allowed, true);
+
+  // Captain can send ONLY to own team, blocked from all/other team/system
+  assert.equal(authorizeManagedNotification(captain, { title: "Toplantı", body: "15:00 atölye", type: "announcement", targetType: "team", targetId: "team_a" }).allowed, true);
+  assert.equal(authorizeManagedNotification(captain, { title: "Spam", body: "Cross team", type: "announcement", targetType: "team", targetId: "team_b" }).statusCode, 403);
+  assert.equal(authorizeManagedNotification(captain, { title: "All", body: "Global", type: "announcement", targetType: "all" }).statusCode, 403);
+  assert.equal(authorizeManagedNotification(captain, { title: "Sys", body: "System", type: "system", targetType: "team", targetId: "team_a" }).statusCode, 403);
+
+  // Teacher can notify authorized team & member in that team, blocked from others/system
+  assert.equal(authorizeManagedNotification(teacher, { title: "Ders", body: "Atölye saati", type: "team_notification", targetType: "team", targetId: "team_a" }).allowed, true);
+  assert.equal(authorizeManagedNotification(teacher, { title: "Not", body: "Kontrol et", type: "team_notification", targetType: "user", targetId: "u_in_a" }).allowed, true);
+  assert.equal(authorizeManagedNotification(teacher, { title: "Yabancı", body: "Olmaz", type: "team_notification", targetType: "user", targetId: "u_other" }).statusCode, 403);
+  assert.equal(authorizeManagedNotification(teacher, { title: "Sistem", body: "Olmaz", type: "system", targetType: "all" }).statusCode, 403);
+
+  // Regular user cannot send notifications at all
+  assert.equal(authorizeManagedNotification(member, { title: "Test", body: "Yetkisiz", type: "announcement", targetType: "team", targetId: "team_a" }).statusCode, 403);
+});
+
+test("isValidDeepLink blocks external phishing/script URLs and allows safe internal targets", () => {
+  assert.equal(isValidDeepLink("tasks:abc_123"), true);
+  assert.equal(isValidDeepLink("room:software"), true);
+  assert.equal(isValidDeepLink("javascript:alert(1)"), false);
+  assert.equal(isValidDeepLink("https://evil.example"), false);
+});
+
+test("evaluateRateLimit throttles excessive notification dispatches per minute", () => {
+  const now = 1_700_000_000_000;
+  const tenRecent = Array.from({ length: 10 }, (_, i) => now - i * 1000);
+  const capRes = evaluateRateLimit(tenRecent, now, false);
+  assert.equal(capRes.allowed, false);
+  assert.ok(capRes.retryAfterSeconds >= 1);
+
+  const admRes = evaluateRateLimit(tenRecent, now, true);
+  assert.equal(admRes.allowed, true);
+});
+
+test("isNotificationEnabledForUserSettings respects user category toggles while keeping mandatory alerts enabled", () => {
+  const muted = {
+    announcements: false,
+    teamNotifications: false,
+    taskNotifications: false,
+    eventNotifications: false,
+    systemNotifications: false,
+    chatNotifications: false
+  };
+  assert.equal(isNotificationEnabledForUserSettings(muted, "announcement"), false);
+  assert.equal(isNotificationEnabledForUserSettings(muted, "task_assigned"), false);
+  assert.equal(isNotificationEnabledForUserSettings(muted, "calendar_event"), false);
+  assert.equal(isNotificationEnabledForUserSettings(muted, "system"), false);
+  assert.equal(isNotificationEnabledForUserSettings(muted, "member_approved"), true);
+  assert.equal(isNotificationEnabledForUserSettings(muted, "team_suspended"), true);
+  assert.equal(isNotificationEnabledForUserSettings(muted, "access_revoked"), true);
+});
+
+

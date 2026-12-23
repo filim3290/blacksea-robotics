@@ -86,6 +86,7 @@ class BlackseaFirebaseMessagingService : FirebaseMessagingService() {
         val teamId = data["notif_team_id"] ?: data["teamId"] ?: PLATFORM_MAIN_TEAM_ID
         val teamName = data["teamName"].orEmpty()
         val roomId = data["notif_room_id"] ?: data["roomId"] ?: data["targetRoomId"] ?: ""
+        val deepLink = data["deepLink"] ?: data["deep_link"] ?: ""
         val openUpdate = (data["open_update_dialog"] ?: data["openUpdateDialog"])
             .equals("true", ignoreCase = true) ||
             type.equals("update", ignoreCase = true)
@@ -123,7 +124,8 @@ class BlackseaFirebaseMessagingService : FirebaseMessagingService() {
                 teamName = teamName,
                 roomId = roomId,
                 openUpdateDialog = openUpdate,
-                accountLabel = accountLabel
+                accountLabel = accountLabel,
+                deepLink = deepLink
             )
         }
     }
