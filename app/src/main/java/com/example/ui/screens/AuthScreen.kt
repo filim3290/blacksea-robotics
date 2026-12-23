@@ -1454,10 +1454,22 @@ fun TeamCreationApplicationCard(
             Button(
                 onClick = {
                     val code = shortCode.trim().ifBlank {
-                        teamName.trim().split(" ").filter { it.isNotBlank() }
+                        val normalized = teamName.trim()
+                            .replace('ç', 'C').replace('Ç', 'C')
+                            .replace('ğ', 'G').replace('Ğ', 'G')
+                            .replace('ı', 'I').replace('İ', 'I')
+                            .replace('ö', 'O').replace('Ö', 'O')
+                            .replace('ş', 'S').replace('Ş', 'S')
+                            .replace('ü', 'U').replace('Ü', 'U')
+                        val initials = normalized.split(" ")
+                            .filter { it.isNotBlank() }
                             .map { it.first().uppercaseChar() }
                             .joinToString("")
-                            .take(4)
+                        if (initials.length >= 2) {
+                            initials.take(5)
+                        } else {
+                            normalized.replace(" ", "").take(4).uppercase()
+                        }
                     }
                     isSubmitting = true
                     formError = null
@@ -1494,9 +1506,13 @@ fun TeamCreationApplicationCard(
                             ).show()
                             onSubmitted()
                         } else {
-                            formError = sanitizeUserErrorMessage(
-                                res.exceptionOrNull() ?: IllegalStateException("Ekip oluşturulamadı.")
-                            )
+                            val err = res.exceptionOrNull()
+                            formError = when {
+                                (err is IllegalArgumentException || err is IllegalStateException) && !err.message.isNullOrBlank() ->
+                                    err.message!!
+                                else ->
+                                    sanitizeUserErrorMessage(err ?: IllegalStateException("Ekip oluşturulamadı."), "Ekip oluşturulamadı. Lütfen bilgileri kontrol edip tekrar deneyin.")
+                            }
                         }
                     }
                 },

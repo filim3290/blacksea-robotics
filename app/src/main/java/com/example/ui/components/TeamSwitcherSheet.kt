@@ -686,7 +686,7 @@ fun TeamDiscoveryDialogsHost(
             confirmButton = {
                 Button(
                     onClick = {
-                        val fallbackUser = Firebase.auth.currentUser
+                        val fallbackUser = repository.currentAuthUser
                         val profile = currentUserProfile ?: UserProfile(
                             id = currentUserId,
                             userId = currentUserId,
@@ -806,7 +806,7 @@ fun TeamDiscoveryDialogsHost(
                 Button(
                     onClick = {
                         isSubmittingMemberAppeal = true
-                        val fallbackUser = Firebase.auth.currentUser
+                        val fallbackUser = repository.currentAuthUser
                         val displayName = currentUserProfile?.getFullName()?.ifBlank { null }
                             ?: fallbackUser?.displayName
                             ?: targetMembership.userName.ifBlank { "Takım Üyesi" }
@@ -864,7 +864,7 @@ fun TeamDiscoveryDialogsHost(
     }
 
     if (showCreateTeamOverlay) {
-        val firebaseUser = Firebase.auth.currentUser
+        val firebaseUser = repository.currentAuthUser
         Dialog(
             onDismissRequest = onDismissCreateTeam,
             properties = DialogProperties(usePlatformDefaultWidth = false)

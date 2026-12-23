@@ -15,15 +15,23 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.Security
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -42,16 +50,21 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.app.NotificationManagerCompat
 import androidx.credentials.ClearCredentialStateRequest
 import androidx.credentials.CredentialManager
+import androidx.credentials.CustomCredential
+import androidx.credentials.GetCredentialRequest
+import androidx.credentials.exceptions.GetCredentialCancellationException
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.data.BlackseaRepository
+import com.example.data.RecentLoginRequiredException
 import com.example.data.UserProfileLoadState
 import com.example.model.UserStatus
 import com.example.notifications.BackgroundNotificationWorker
@@ -60,15 +73,22 @@ import com.example.notifications.TeamNotificationDispatcher
 import com.example.ui.MainScreen
 import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.BlackseaSplashScreen
+import com.example.ui.screens.findActivity
 import com.example.ui.theme.BlackseaRoboticsTheme
 import com.example.ui.theme.ElectricBlue
+import com.example.ui.theme.blackseaColors
 import com.example.update.AppReleaseInfo
 import com.example.update.AppUpdateManager
 import com.example.update.UpdateCheckResult
 import com.example.util.logDebug
 import com.example.util.logDebugWarn
+import com.example.util.sanitizeUserErrorMessage
+import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
+import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
+import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential.Companion.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
@@ -76,11 +96,13 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.tasks.await
 
 data class NotificationNavEvent(
     val type: String = "",
     val roomId: String = "",
     val teamId: String = "",
+    val targetUid: String = "",
     val openUpdateDialog: Boolean = false,
     val nonce: Long = System.currentTimeMillis()
 )
@@ -135,6 +157,10 @@ class MainActivity : ComponentActivity() {
         val teamId = intent.getStringExtra(TeamNotificationDispatcher.EXTRA_NOTIF_TEAM_ID)
             ?: intent.getStringExtra("teamId")
             ?: ""
+        val targetUid = intent.getStringExtra(TeamNotificationDispatcher.EXTRA_TARGET_UID)
+            ?: intent.getStringExtra("target_uid")
+            ?: intent.getStringExtra("recipientUserId")
+            ?: ""
         val openUpdate = intent.getBooleanExtra(TeamNotificationDispatcher.EXTRA_OPEN_UPDATE_DIALOG, false) ||
             intent.getStringExtra(TeamNotificationDispatcher.EXTRA_OPEN_UPDATE_DIALOG).equals("true", ignoreCase = true) ||
             intent.getStringExtra("openUpdateDialog").equals("true", ignoreCase = true)
@@ -143,16 +169,20 @@ class MainActivity : ComponentActivity() {
                 type = notifType,
                 roomId = roomId,
                 teamId = teamId,
+                targetUid = targetUid,
                 openUpdateDialog = openUpdate,
                 nonce = System.nanoTime()
             )
             intent.removeExtra(TeamNotificationDispatcher.EXTRA_NOTIF_TYPE)
             intent.removeExtra(TeamNotificationDispatcher.EXTRA_NOTIF_ROOM_ID)
             intent.removeExtra(TeamNotificationDispatcher.EXTRA_NOTIF_TEAM_ID)
+            intent.removeExtra(TeamNotificationDispatcher.EXTRA_TARGET_UID)
             intent.removeExtra(TeamNotificationDispatcher.EXTRA_OPEN_UPDATE_DIALOG)
             intent.removeExtra("type")
             intent.removeExtra("roomId")
             intent.removeExtra("teamId")
+            intent.removeExtra("target_uid")
+            intent.removeExtra("recipientUserId")
             intent.removeExtra("openUpdateDialog")
         }
     }
@@ -165,8 +195,35 @@ fun AppContent(
     onConsumeNotificationNav: () -> Unit = {}
 ) {
     val context = LocalContext.current
-    var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
-    var isAuthCompleted by remember { mutableStateOf(false) }
+    remember(context) { com.example.accounts.MultiAccountManager.ensureInitialized(context) }
+    val savedAccounts by com.example.accounts.MultiAccountManager.savedAccounts.collectAsState()
+    val managedActiveUid by com.example.accounts.MultiAccountManager.activeUid.collectAsState()
+    val unreadByUid by com.example.accounts.MultiAccountManager.unreadByUid.collectAsState()
+    var showAccountSwitcherSheet by remember { mutableStateOf(false) }
+
+    val activeUser = remember(managedActiveUid, savedAccounts) {
+        if (!managedActiveUid.isNullOrBlank()) {
+            com.example.accounts.MultiAccountManager.getFirebaseUserForUid(context, managedActiveUid!!)
+        } else {
+            Firebase.auth.currentUser
+        }
+    }
+    val activeRepository = remember(managedActiveUid, savedAccounts, repository) {
+        if (!managedActiveUid.isNullOrBlank()) {
+            com.example.accounts.MultiAccountManager.getRepositoryForUid(context, managedActiveUid!!) ?: repository
+        } else {
+            repository
+        }
+    }
+    val inactiveUnreadCount = remember(unreadByUid, managedActiveUid) {
+        unreadByUid.entries.filter { it.key != managedActiveUid }.sumOf { it.value }
+    }
+
+    var currentUser by remember { mutableStateOf(activeUser ?: Firebase.auth.currentUser) }
+    LaunchedEffect(activeUser?.uid) {
+        currentUser = activeUser
+    }
+    var isAuthCompleted by remember { mutableStateOf(activeUser != null) }
     var showSplash by rememberSaveable { mutableStateOf(true) }
     var hasPromptedNotificationPermission by rememberSaveable { mutableStateOf(false) }
 
@@ -181,6 +238,8 @@ fun AppContent(
     var firestoreLatestUpdate by remember { mutableStateOf<AppReleaseInfo?>(null) }
     var showNotificationRationale by remember { mutableStateOf(false) }
     var isSelfDeleting by remember { mutableStateOf(false) }
+    var showDeleteReauthDialog by remember { mutableStateOf(false) }
+    var isReauthDeleting by remember { mutableStateOf(false) }
     var permissionGrantCount by remember { mutableIntStateOf(0) }
 
     fun reconcileLatestUpdates() {
@@ -231,6 +290,57 @@ fun AppContent(
 
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
+
+    fun runPermanentAccountDeletion(skipRecencyCheck: Boolean) {
+        val targetUid = activeRepository.currentAuthUser?.uid ?: currentUser?.uid.orEmpty()
+        if (targetUid.isBlank()) {
+            isSelfDeleting = false
+            currentUser = null
+            isAuthCompleted = false
+            return
+        }
+        isSelfDeleting = true
+        showDeleteReauthDialog = false
+        scope.launch {
+            try {
+                activeRepository.deleteOwnAccount(skipRecencyCheck = skipRecencyCheck)
+                TeamNotificationDispatcher.clearUserSyncState(context, targetUid)
+                val nextActiveUid = com.example.accounts.MultiAccountManager.removeAccount(
+                    context = context,
+                    uid = targetUid,
+                    unregisterFcm = false
+                )
+                if (nextActiveUid != null) {
+                    currentUser = com.example.accounts.MultiAccountManager.getFirebaseUserForUid(context, nextActiveUid)
+                    isAuthCompleted = currentUser != null
+                } else {
+                    BackgroundNotificationWorker.cancelPeriodicSync(context)
+                    RealtimeNotificationService.stop(context)
+                    try {
+                        CredentialManager.create(context).clearCredentialState(ClearCredentialStateRequest())
+                    } catch (_: Exception) {
+                    }
+                    currentUser = null
+                    isAuthCompleted = false
+                }
+                isSelfDeleting = false
+                Toast.makeText(context, "Hesabınız kalıcı olarak silindi.", Toast.LENGTH_LONG).show()
+            } catch (ce: CancellationException) {
+                isSelfDeleting = false
+                throw ce
+            } catch (_: RecentLoginRequiredException) {
+                isSelfDeleting = false
+                showDeleteReauthDialog = true
+            } catch (e: Exception) {
+                isSelfDeleting = false
+                Toast.makeText(
+                    context,
+                    sanitizeUserErrorMessage(e, "Hesap silinemedi. Lütfen tekrar deneyin."),
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
+    }
 
     suspend fun performUpdateCheckAndNotify(
         forceRefresh: Boolean = false,
@@ -297,9 +407,22 @@ fun AppContent(
         }
     }
 
-    // Handle notification tap for update dialog immediately
+    // Handle notification tap: auto-switch to target account when notification belongs to another saved account
     LaunchedEffect(notificationNavEvent?.nonce) {
-        if (notificationNavEvent?.openUpdateDialog == true) {
+        val event = notificationNavEvent ?: return@LaunchedEffect
+        val targetUid = event.targetUid.trim()
+        if (!event.openUpdateDialog && targetUid.isNotBlank() && targetUid != managedActiveUid) {
+            val switched = com.example.accounts.MultiAccountManager.switchActiveAccount(context, targetUid)
+            if (switched) {
+                val switchedUser = com.example.accounts.MultiAccountManager.getFirebaseUserForUid(context, targetUid)
+                currentUser = switchedUser
+                isAuthCompleted = switchedUser != null
+                com.example.accounts.MultiAccountManager.getAccount(targetUid)?.let { acct ->
+                    Toast.makeText(context, "${acct.shortLabel()} hesabına geçildi.", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+        if (event.openUpdateDialog) {
             inAppLatestUpdate?.let { availableUpdate = it }
             performUpdateCheckAndNotify(
                 forceRefresh = true,
@@ -405,11 +528,11 @@ fun AppContent(
 
     // Live profile observation for instant kick-out when revoked/deleted + event-driven notifications
     val authenticatedUid = if (isAuthCompleted) currentUser?.uid else null
-    val profileState by remember(authenticatedUid) {
+    val profileState by remember(authenticatedUid, activeRepository) {
         if (authenticatedUid.isNullOrBlank()) {
             flowOf(UserProfileLoadState.Loading)
         } else {
-            repository.observeUserProfileState(authenticatedUid)
+            activeRepository.observeUserProfileState(authenticatedUid)
         }
     }.collectAsState(initial = UserProfileLoadState.Loading)
 
@@ -419,11 +542,11 @@ fun AppContent(
             currentUser?.email?.trim().equals(com.example.model.PLATFORM_FOUNDER_EMAIL, ignoreCase = true)
     }
 
-    val myMemberships by remember(authenticatedUid) {
+    val myMemberships by remember(authenticatedUid, activeRepository) {
         if (authenticatedUid.isNullOrBlank()) {
             flowOf(emptyList())
         } else {
-            repository.observeMyMemberships(authenticatedUid)
+            activeRepository.observeMyMemberships(authenticatedUid)
         }
     }.collectAsState(initial = emptyList())
 
@@ -439,11 +562,20 @@ fun AppContent(
                 val isFounderEmail = currentUser?.email?.trim()
                     .equals(com.example.model.PLATFORM_FOUNDER_EMAIL, ignoreCase = true)
                 if (!isFounderEmail && !isSelfDeleting) {
-                    BackgroundNotificationWorker.cancelPeriodicSync(context)
-                    RealtimeNotificationService.stop(context)
-                    Firebase.auth.signOut()
-                    currentUser = null
-                    isAuthCompleted = false
+                    val nextActiveUid = com.example.accounts.MultiAccountManager.removeAccount(
+                        context = context,
+                        uid = authenticatedUid,
+                        unregisterFcm = false
+                    )
+                    if (nextActiveUid != null) {
+                        currentUser = com.example.accounts.MultiAccountManager.getFirebaseUserForUid(context, nextActiveUid)
+                        isAuthCompleted = currentUser != null
+                    } else {
+                        BackgroundNotificationWorker.cancelPeriodicSync(context)
+                        RealtimeNotificationService.stop(context)
+                        currentUser = null
+                        isAuthCompleted = false
+                    }
                     Toast.makeText(
                         context,
                         "Hesabınız kaldırıldığı için oturum kapatıldı.",
@@ -453,16 +585,24 @@ fun AppContent(
             }
             is UserProfileLoadState.Found -> {
                 val profile = state.profile
+                com.example.accounts.MultiAccountManager.updateAccountProfileMetadata(
+                    context = context,
+                    uid = authenticatedUid,
+                    displayName = profile.getFullName(),
+                    username = profile.username,
+                    photoUrl = profile.photoUrl,
+                    email = profile.email
+                )
                 BackgroundNotificationWorker.schedulePeriodicSync(context)
                 RealtimeNotificationService.startIfEnabled(context)
                 try {
                     if (isPlatformAdmin) {
-                        repository.removeFounderAutoBsrMembershipIfNeeded(authenticatedUid)
-                        repository.ensureMainTeamExists()
-                        repository.ensureDefaultRoomsExist()
+                        activeRepository.removeFounderAutoBsrMembershipIfNeeded(authenticatedUid)
+                        activeRepository.ensureMainTeamExists()
+                        activeRepository.ensureDefaultRoomsExist()
                     } else {
-                        repository.ensureBsrAuthorizedTeacherMembershipIfNeeded(profile)
-                        repository.migrateLegacyUserToMainTeamMembershipIfNeeded(profile)
+                        activeRepository.ensureBsrAuthorizedTeacherMembershipIfNeeded(profile)
+                        activeRepository.migrateLegacyUserToMainTeamMembershipIfNeeded(profile)
                     }
                 } catch (_: Exception) {
                 }
@@ -476,15 +616,15 @@ fun AppContent(
         val runningName = updateManager.getCurrentVersionName()
         val runningCode = updateManager.getCurrentVersionCode()
         if (profile.appVersionName != runningName || profile.appVersionCode != runningCode) {
-            repository.syncCurrentUserAppVersion(uid, runningName, runningCode)
+            activeRepository.syncCurrentUserAppVersion(uid, runningName, runningCode)
         }
     }
 
-    LaunchedEffect(authenticatedUid, permissionGrantCount) {
+    LaunchedEffect(authenticatedUid, permissionGrantCount, activeRepository) {
         val uid = authenticatedUid ?: return@LaunchedEffect
         if (uid.isBlank()) return@LaunchedEffect
         RealtimeNotificationService.startIfEnabled(context)
-        repository.registerFcmToken(
+        activeRepository.registerFcmToken(
             context = context,
             appVersionName = updateManager.getCurrentVersionName(),
             appVersionCode = updateManager.getCurrentVersionCode()
@@ -585,11 +725,171 @@ fun AppContent(
         }
     }
 
+    if (showDeleteReauthDialog) {
+        val ext = MaterialTheme.blackseaColors
+        AlertDialog(
+            onDismissRequest = { if (!isReauthDeleting) showDeleteReauthDialog = false },
+            icon = {
+                Icon(
+                    imageVector = Icons.Default.Security,
+                    contentDescription = "Yeniden Doğrulama",
+                    tint = ext.dangerText,
+                    modifier = Modifier.size(32.dp)
+                )
+            },
+            title = {
+                Text("Google Hesabınızı Doğrulayın", fontWeight = FontWeight.Bold)
+            },
+            text = {
+                Text(
+                    "Güvenlik gereği hesabınızı kalıcı olarak silmeden önce Google hesabınızla yeniden doğrulama yapmanız gerekiyor.",
+                    color = ext.textSecondary,
+                    fontSize = 13.sp,
+                    lineHeight = 19.sp
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val activity = context.findActivity()
+                        val clientId = try {
+                            context.getString(R.string.default_web_client_id)
+                        } catch (_: Exception) {
+                            ""
+                        }
+                        if (activity == null || clientId.isBlank()) {
+                            Toast.makeText(context, "Google doğrulama başlatılamadı.", Toast.LENGTH_LONG).show()
+                            return@Button
+                        }
+                        isReauthDeleting = true
+                        scope.launch {
+                            try {
+                                val credentialManager = CredentialManager.create(context)
+                                val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId).build()
+                                val request = GetCredentialRequest.Builder().addCredentialOption(signInOption).build()
+                                val result = credentialManager.getCredential(activity, request)
+                                val credential = result.credential
+                                if (credential is CustomCredential && credential.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
+                                    val googleIdToken = GoogleIdTokenCredential.createFrom(credential.data).idToken
+                                    val authCred = GoogleAuthProvider.getCredential(googleIdToken, null)
+                                    val firebaseUser = activeRepository.currentAuthUser
+                                        ?: throw IllegalStateException("Oturum bulunamadı.")
+                                    firebaseUser.reauthenticate(authCred).await()
+                                    isReauthDeleting = false
+                                    runPermanentAccountDeletion(skipRecencyCheck = true)
+                                } else {
+                                    isReauthDeleting = false
+                                    Toast.makeText(context, "Google kimlik doğrulaması geçersiz.", Toast.LENGTH_LONG).show()
+                                }
+                            } catch (ce: CancellationException) {
+                                isReauthDeleting = false
+                                throw ce
+                            } catch (_: GetCredentialCancellationException) {
+                                isReauthDeleting = false
+                                Toast.makeText(context, "Doğrulama iptal edildi.", Toast.LENGTH_SHORT).show()
+                            } catch (e: Exception) {
+                                isReauthDeleting = false
+                                Toast.makeText(
+                                    context,
+                                    sanitizeUserErrorMessage(e, "Yeniden doğrulama başarısız oldu."),
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            }
+                        }
+                    },
+                    enabled = !isReauthDeleting,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = ext.dangerSolid,
+                        contentColor = Color.White
+                    ),
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("reauth_delete_account_button")
+                ) {
+                    if (isReauthDeleting) {
+                        CircularProgressIndicator(
+                            color = Color.White,
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp
+                        )
+                    } else {
+                        Text("Google ile Yeniden Doğrula ve Sil", fontWeight = FontWeight.Bold)
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showDeleteReauthDialog = false },
+                    enabled = !isReauthDeleting,
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text("İptal")
+                }
+            }
+        )
+    }
+
+    if (showAccountSwitcherSheet) {
+        com.example.ui.components.AccountSwitcherSheet(
+            accounts = savedAccounts,
+            activeUid = managedActiveUid ?: currentUser?.uid,
+            unreadByUid = unreadByUid,
+            onDismiss = { showAccountSwitcherSheet = false },
+            onSwitchAccount = { targetUid ->
+                if (com.example.accounts.MultiAccountManager.switchActiveAccount(context, targetUid)) {
+                    val switchedUser = com.example.accounts.MultiAccountManager.getFirebaseUserForUid(context, targetUid)
+                    currentUser = switchedUser
+                    isAuthCompleted = switchedUser != null
+                    RealtimeNotificationService.startIfEnabled(context)
+                }
+            },
+            onAccountAdded = { addedAccount ->
+                val newUser = com.example.accounts.MultiAccountManager.getFirebaseUserForUid(context, addedAccount.uid)
+                currentUser = newUser
+                isAuthCompleted = newUser != null
+                RealtimeNotificationService.startIfEnabled(context)
+                BackgroundNotificationWorker.schedulePeriodicSync(context)
+                BackgroundNotificationWorker.triggerImmediateSync(context)
+                scope.launch {
+                    com.example.accounts.MultiAccountManager.getRepositoryForUid(context, addedAccount.uid)
+                        ?.registerFcmToken(
+                            context = context,
+                            appVersionName = updateManager.getCurrentVersionName(),
+                            appVersionCode = updateManager.getCurrentVersionCode()
+                        )
+                }
+            },
+            onRemoveAccount = { targetAccount ->
+                scope.launch {
+                    val nextActiveUid = com.example.accounts.MultiAccountManager.removeAccount(
+                        context = context,
+                        uid = targetAccount.uid,
+                        unregisterFcm = true
+                    )
+                    if (nextActiveUid == null) {
+                        BackgroundNotificationWorker.cancelPeriodicSync(context)
+                        RealtimeNotificationService.stop(context)
+                        currentUser = null
+                        isAuthCompleted = false
+                        showAccountSwitcherSheet = false
+                    } else if (nextActiveUid != currentUser?.uid) {
+                        currentUser = com.example.accounts.MultiAccountManager.getFirebaseUserForUid(context, nextActiveUid)
+                        isAuthCompleted = currentUser != null
+                    }
+                    Toast.makeText(context, "${targetAccount.shortLabel()} hesabı kaldırıldı.", Toast.LENGTH_SHORT).show()
+                }
+            }
+        )
+    }
+
     DisposableEffect(Unit) {
         val listener = FirebaseAuth.AuthStateListener { auth ->
-            currentUser = auth.currentUser
-            if (auth.currentUser == null) {
-                isAuthCompleted = false
+            val currentActive = com.example.accounts.MultiAccountManager.activeUid.value
+            val usesDefault = currentActive.isNullOrBlank() ||
+                com.example.accounts.MultiAccountManager.getAccount(currentActive)?.usesDefaultApp == true
+            if (usesDefault) {
+                currentUser = auth.currentUser
+                if (auth.currentUser == null && com.example.accounts.MultiAccountManager.savedAccounts.value.none { !it.usesDefaultApp }) {
+                    isAuthCompleted = false
+                }
             }
         }
         Firebase.auth.addAuthStateListener(listener)
@@ -603,8 +903,15 @@ fun AppContent(
             AuthScreen(
                 repository = repository,
                 onAuthSuccess = {
-                    currentUser = Firebase.auth.currentUser
-                    isAuthCompleted = true
+                    val registered = com.example.accounts.MultiAccountManager.registerDefaultAppCurrentUser(context)
+                    currentUser = registered?.let {
+                        com.example.accounts.MultiAccountManager.getFirebaseUserForUid(context, it.uid)
+                    } ?: Firebase.auth.currentUser
+                    isAuthCompleted = currentUser != null
+                    if (isAuthCompleted) {
+                        RealtimeNotificationService.startIfEnabled(context)
+                        BackgroundNotificationWorker.schedulePeriodicSync(context)
+                    }
                 }
             )
         } else {
@@ -612,41 +919,61 @@ fun AppContent(
             key(uid) {
                 MainScreen(
                     currentUserId = uid,
-                    repository = repository,
+                    repository = activeRepository,
                     updateManager = updateManager,
                     availableUpdate = inAppLatestUpdate,
                     notificationNavEvent = notificationNavEvent,
                     isSelfDeleting = isSelfDeleting,
                     onConsumeNotificationNav = onConsumeNotificationNav,
                     onShowUpdateDialog = { release -> availableUpdate = release },
-                    onDeleteStarting = { isSelfDeleting = true },
-                    onDeleteFailed = { isSelfDeleting = false },
+                    accountCount = savedAccounts.size.coerceAtLeast(1),
+                    inactiveUnreadCount = inactiveUnreadCount,
+                    onOpenAccountSwitcher = { showAccountSwitcherSheet = true },
+                    onConfirmDeleteAccount = { runPermanentAccountDeletion(skipRecencyCheck = false) },
                     onSignOut = {
-                        BackgroundNotificationWorker.cancelPeriodicSync(context)
-                        RealtimeNotificationService.stop(context)
                         scope.launch {
-                            try {
-                                repository.unregisterCurrentFcmToken(context)
-                            } catch (_: Exception) {
+                            val nextActiveUid = com.example.accounts.MultiAccountManager.removeAccount(
+                                context = context,
+                                uid = uid,
+                                unregisterFcm = true
+                            )
+                            if (nextActiveUid != null) {
+                                currentUser = com.example.accounts.MultiAccountManager.getFirebaseUserForUid(context, nextActiveUid)
+                                isAuthCompleted = currentUser != null
+                                com.example.accounts.MultiAccountManager.getAccount(nextActiveUid)?.let { nextAcct ->
+                                    Toast.makeText(context, "${nextAcct.shortLabel()} hesabına geçildi.", Toast.LENGTH_SHORT).show()
+                                }
+                            } else {
+                                BackgroundNotificationWorker.cancelPeriodicSync(context)
+                                RealtimeNotificationService.stop(context)
+                                currentUser = null
+                                isAuthCompleted = false
                             }
-                            Firebase.auth.signOut()
-                            currentUser = null
-                            isAuthCompleted = false
                         }
                     },
                     onAccountDeleted = {
                         isSelfDeleting = true
-                        BackgroundNotificationWorker.cancelPeriodicSync(context)
-                        RealtimeNotificationService.stop(context)
                         TeamNotificationDispatcher.clearUserSyncState(context, uid)
-                        Firebase.auth.signOut()
-                        currentUser = null
-                        isAuthCompleted = false
                         scope.launch {
-                            try {
-                                CredentialManager.create(context).clearCredentialState(ClearCredentialStateRequest())
-                            } catch (_: Exception) {
+                            val nextActiveUid = com.example.accounts.MultiAccountManager.removeAccount(
+                                context = context,
+                                uid = uid,
+                                unregisterFcm = false
+                            )
+                            if (nextActiveUid != null) {
+                                currentUser = com.example.accounts.MultiAccountManager.getFirebaseUserForUid(context, nextActiveUid)
+                                isAuthCompleted = currentUser != null
+                            } else {
+                                BackgroundNotificationWorker.cancelPeriodicSync(context)
+                                RealtimeNotificationService.stop(context)
+                                try {
+                                    CredentialManager.create(context).clearCredentialState(ClearCredentialStateRequest())
+                                } catch (_: Exception) {
+                                }
+                                currentUser = null
+                                isAuthCompleted = false
                             }
+                            isSelfDeleting = false
                         }
                     }
                 )

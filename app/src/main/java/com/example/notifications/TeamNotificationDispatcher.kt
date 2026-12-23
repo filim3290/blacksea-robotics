@@ -13,6 +13,7 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.example.MainActivity
 import com.example.R
+import com.example.accounts.MultiAccountManager
 import com.example.model.PLATFORM_MAIN_TEAM_ID
 import com.example.model.TeamNotification
 import com.example.update.AppReleaseInfo
@@ -55,12 +56,16 @@ object TeamNotificationDispatcher {
     const val EXTRA_NOTIF_TYPE = "notif_type"
     const val EXTRA_NOTIF_ROOM_ID = "notif_room_id"
     const val EXTRA_NOTIF_TEAM_ID = "notif_team_id"
+    const val EXTRA_TARGET_UID = "target_uid"
     const val EXTRA_OPEN_UPDATE_DIALOG = "open_update_dialog"
 
     private val dispatchLock = Any()
 
     @Volatile
     private var isAppForeground: Boolean = false
+
+    @Volatile
+    private var activeForegroundUid: String? = null
 
     @Volatile
     private var activeChatRoomId: String? = null
@@ -74,6 +79,11 @@ object TeamNotificationDispatcher {
 
     fun setAppForeground(context: Context, userId: String?, inForeground: Boolean) {
         isAppForeground = inForeground
+        if (!userId.isNullOrBlank()) {
+            activeForegroundUid = if (inForeground) userId else activeForegroundUid
+        } else if (!inForeground) {
+            activeForegroundUid = null
+        }
         val currentRoom = activeChatRoomId
         val currentTeam = activeChatTeamId
         if (inForeground && !userId.isNullOrBlank() && !currentRoom.isNullOrBlank()) {
@@ -89,6 +99,7 @@ object TeamNotificationDispatcher {
     ) {
         val normalized = roomId?.trim()?.lowercase()?.takeIf { it.isNotBlank() }
         val cleanTeam = normalizeTeamKey(teamId)
+        activeForegroundUid = userId.takeIf { it.isNotBlank() }
         activeChatRoomId = normalized
         activeChatTeamId = cleanTeam
         if (normalized != null && userId.isNotBlank()) {
@@ -96,8 +107,15 @@ object TeamNotificationDispatcher {
         }
     }
 
-    fun isActivelyChattingInRoom(roomId: String, teamId: String = PLATFORM_MAIN_TEAM_ID): Boolean {
+    fun isActivelyChattingInRoom(
+        roomId: String,
+        teamId: String = PLATFORM_MAIN_TEAM_ID,
+        targetUid: String = ""
+    ): Boolean {
         val active = activeChatRoomId ?: return false
+        if (targetUid.isNotBlank() && !activeForegroundUid.isNullOrBlank() && activeForegroundUid != targetUid) {
+            return false
+        }
         return isAppForeground &&
             active == normalizeRoomKey(roomId) &&
             activeChatTeamId == normalizeTeamKey(teamId)
@@ -134,7 +152,16 @@ object TeamNotificationDispatcher {
         }
         try {
             appCtx.getSystemService(NotificationManager::class.java)
-                ?.cancel(roomSummaryNotificationId(roomKey, cleanTeam))
+                ?.cancel(roomSummaryNotificationId(roomKey, cleanTeam, userId))
+        } catch (_: Exception) {
+        }
+        try {
+            val prefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val prefix = "$PENDING_MSG_PREFIX${userId}_"
+            val remaining = prefs.all.entries
+                .filter { it.key.startsWith(prefix) }
+                .sumOf { (it.value as? Int) ?: 0 }
+            MultiAccountManager.setUnreadCountForAccount(userId, remaining)
         } catch (_: Exception) {
         }
     }
@@ -411,7 +438,8 @@ object TeamNotificationDispatcher {
         context: Context,
         userId: String,
         notifications: List<TeamNotification>,
-        userCreatedAtMs: Long = 0L
+        userCreatedAtMs: Long = 0L,
+        accountLabel: String = ""
     ): Int {
         if (userId.isBlank()) return 0
 
@@ -477,9 +505,9 @@ object TeamNotificationDispatcher {
                 it.type.equals("message", ignoreCase = true)
             }
 
-            // Suppress chat messages for the exact room+team the user is currently viewing in foreground
+            // Suppress chat messages only for the exact (userId, room, team) currently open in foreground
             val (activeRoomMsgs, inactiveRoomMsgs) = messageNotifs.partition {
-                isActivelyChattingInRoom(normalizeRoomKey(it.targetRoomId), it.effectiveTeamId())
+                isActivelyChattingInRoom(normalizeRoomKey(it.targetRoomId), it.effectiveTeamId(), userId)
             }
             if (activeRoomMsgs.isNotEmpty()) {
                 markIdsAsDispatched(prefs, idsKey, activeRoomMsgs.map { it.id })
@@ -511,7 +539,7 @@ object TeamNotificationDispatcher {
             inactiveRoomMsgs.groupBy { normalizeTeamKey(it.effectiveTeamId()) to normalizeRoomKey(it.targetRoomId) }
                 .forEach { (teamAndRoom, roomMsgs) ->
                     val (teamKey, roomKey) = teamAndRoom
-                    if (isActivelyChattingInRoom(roomKey, teamKey)) {
+                    if (isActivelyChattingInRoom(roomKey, teamKey, userId)) {
                         clearPendingMessagesForRoom(appCtx, userId, roomKey, teamKey)
                         dispatchedIdsToRecord.addAll(roomMsgs.map { it.id })
                         return@forEach
@@ -523,14 +551,18 @@ object TeamNotificationDispatcher {
                             prefs.edit().putInt(countKey, updated).apply()
                             updated
                         }
+                        if (activeForegroundUid != userId || !isAppForeground) {
+                            MultiAccountManager.incrementUnreadForAccount(userId, roomMsgs.size)
+                        }
                         val latestMsg = roomMsgs.last()
-                        val summaryId = roomSummaryNotificationId(roomKey, teamKey)
+                        val summaryId = roomSummaryNotificationId(roomKey, teamKey, userId)
                         val tapIntent = Intent(appCtx, MainActivity::class.java).apply {
                             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
                             putExtra(EXTRA_NOTIF_ID, latestMsg.id)
                             putExtra(EXTRA_NOTIF_TYPE, "message")
                             putExtra(EXTRA_NOTIF_ROOM_ID, roomKey)
                             putExtra(EXTRA_NOTIF_TEAM_ID, teamKey)
+                            putExtra(EXTRA_TARGET_UID, userId)
                             putExtra(EXTRA_OPEN_UPDATE_DIALOG, false)
                         }
                         val pendingIntent = PendingIntent.getActivity(
@@ -539,13 +571,14 @@ object TeamNotificationDispatcher {
                             tapIntent,
                             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
                         )
+                        val acctPrefix = if (accountLabel.isNotBlank()) "[$accountLabel] " else ""
                         val teamPrefix = if (latestMsg.teamName.isNotBlank() && teamKey != PLATFORM_MAIN_TEAM_ID) {
                             "[${latestMsg.teamName}] "
                         } else ""
                         val titleText = if (totalUnreadInRoom <= 1) {
-                            "$teamPrefix${latestMsg.title.ifBlank { "Yeni mesaj (${roomDisplayName(roomKey)})" }}"
+                            "$acctPrefix$teamPrefix${latestMsg.title.ifBlank { "Yeni mesaj (${roomDisplayName(roomKey)})" }}"
                         } else {
-                            "$teamPrefix${roomDisplayName(roomKey)} • $totalUnreadInRoom yeni mesaj"
+                            "$acctPrefix$teamPrefix${roomDisplayName(roomKey)} • $totalUnreadInRoom yeni mesaj"
                         }
                         val bodyText = latestMsg.message.ifBlank { latestMsg.title.ifBlank { "Yeni mesaj" } }
                         val eventTimeMs = latestMsg.createdAt?.toDate()?.time ?: System.currentTimeMillis()
@@ -593,7 +626,11 @@ object TeamNotificationDispatcher {
                 }
 
                 val channelId = resolveChannelId(notif.type)
-                val stableId = if (isUpdateNotif) UPDATE_NOTIFICATION_ID else ((notif.id.hashCode() and 0x7FFFFFFF) + 2000)
+                val stableId = if (isUpdateNotif) {
+                    UPDATE_NOTIFICATION_ID
+                } else {
+                    (("${userId}_${notif.id}").hashCode() and 0x7FFFFFFF) + 2000
+                }
                 val notifTeamId = notif.effectiveTeamId()
                 val tapIntent = Intent(appCtx, MainActivity::class.java).apply {
                     flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -601,6 +638,7 @@ object TeamNotificationDispatcher {
                     putExtra(EXTRA_NOTIF_TYPE, notif.type)
                     putExtra(EXTRA_NOTIF_ROOM_ID, notif.targetRoomId)
                     putExtra(EXTRA_NOTIF_TEAM_ID, notifTeamId)
+                    putExtra(EXTRA_TARGET_UID, if (isUpdateNotif) "" else userId)
                     putExtra(EXTRA_OPEN_UPDATE_DIALOG, isUpdateNotif)
                 }
                 val pendingIntent = PendingIntent.getActivity(
@@ -611,6 +649,7 @@ object TeamNotificationDispatcher {
                 )
 
                 val bodyText = notif.message.ifBlank { notif.title }
+                val acctPrefix = if (!isUpdateNotif && accountLabel.isNotBlank()) "[$accountLabel] " else ""
                 val teamPrefix = if (
                     !isUpdateNotif &&
                     notif.teamName.isNotBlank() &&
@@ -621,10 +660,13 @@ object TeamNotificationDispatcher {
                 ) {
                     "[${notif.teamName}] "
                 } else ""
+                if (!isUpdateNotif && (activeForegroundUid != userId || !isAppForeground)) {
+                    MultiAccountManager.incrementUnreadForAccount(userId, 1)
+                }
                 val eventTimeMs = notif.createdAt?.toDate()?.time ?: System.currentTimeMillis()
                 val builder = NotificationCompat.Builder(appCtx, channelId)
                     .setSmallIcon(R.drawable.ic_notification)
-                    .setContentTitle("$teamPrefix${notif.title.ifBlank { "BLACKSEA ROBOTICS" }}")
+                    .setContentTitle("$acctPrefix$teamPrefix${notif.title.ifBlank { "BLACKSEA ROBOTICS" }}")
                     .setContentText(bodyText)
                     .setStyle(NotificationCompat.BigTextStyle().bigText(bodyText))
                     .setPriority(NotificationCompat.PRIORITY_HIGH)
@@ -754,7 +796,8 @@ object TeamNotificationDispatcher {
         teamId: String = PLATFORM_MAIN_TEAM_ID,
         teamName: String = "",
         roomId: String = "",
-        openUpdateDialog: Boolean = false
+        openUpdateDialog: Boolean = false,
+        accountLabel: String = ""
     ): Boolean {
         val appCtx = context.applicationContext
         if (!hasNotificationPermission(appCtx)) return false
@@ -763,12 +806,12 @@ object TeamNotificationDispatcher {
         val cleanTeamId = normalizeTeamKey(teamId)
         val cleanRoomId = roomId.trim()
         val isChat = cleanType.lowercase() in setOf("message", "mention", "reply") && cleanRoomId.isNotBlank()
+        val uid = currentUserId.orEmpty().trim()
 
-        if (isChat && isActivelyChattingInRoom(normalizeRoomKey(cleanRoomId), cleanTeamId)) {
+        if (isChat && isActivelyChattingInRoom(normalizeRoomKey(cleanRoomId), cleanTeamId, uid)) {
             return false
         }
 
-        val uid = currentUserId.orEmpty().trim()
         val prefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val idsKey = if (uid.isNotBlank()) "dispatched_list_$uid" else ""
         if (notifId.isNotBlank() && idsKey.isNotBlank()) {
@@ -784,8 +827,8 @@ object TeamNotificationDispatcher {
             val channelId = if (isChat) CHANNEL_MESSAGES else resolveChannelId(cleanType)
             val stableId = when {
                 isUpdate -> UPDATE_NOTIFICATION_ID
-                isChat -> roomSummaryNotificationId(normalizeRoomKey(cleanRoomId), cleanTeamId)
-                notifId.isNotBlank() -> (notifId.hashCode() and 0x7FFFFFFF) + 2000
+                isChat -> roomSummaryNotificationId(normalizeRoomKey(cleanRoomId), cleanTeamId, uid)
+                notifId.isNotBlank() -> (("${uid}_$notifId").hashCode() and 0x7FFFFFFF) + 2000
                 else -> (System.nanoTime().toInt() and 0x7FFFFFFF) + 2000
             }
             val tapIntent = Intent(appCtx, MainActivity::class.java).apply {
@@ -794,6 +837,7 @@ object TeamNotificationDispatcher {
                 putExtra(EXTRA_NOTIF_TYPE, cleanType)
                 putExtra(EXTRA_NOTIF_ROOM_ID, cleanRoomId)
                 putExtra(EXTRA_NOTIF_TEAM_ID, cleanTeamId)
+                putExtra(EXTRA_TARGET_UID, if (isUpdate) "" else uid)
                 putExtra(EXTRA_OPEN_UPDATE_DIALOG, isUpdate)
             }
             val pendingIntent = PendingIntent.getActivity(
@@ -802,6 +846,7 @@ object TeamNotificationDispatcher {
                 tapIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
+            val acctPrefix = if (!isUpdate && accountLabel.isNotBlank()) "[$accountLabel] " else ""
             val teamPrefix = if (
                 !isUpdate &&
                 teamName.isNotBlank() &&
@@ -814,7 +859,10 @@ object TeamNotificationDispatcher {
             } else {
                 ""
             }
-            val finalTitle = "$teamPrefix${title.ifBlank { "BLACKSEA ROBOTICS" }}"
+            if (!isUpdate && uid.isNotBlank() && (activeForegroundUid != uid || !isAppForeground)) {
+                MultiAccountManager.incrementUnreadForAccount(uid, 1)
+            }
+            val finalTitle = "$acctPrefix$teamPrefix${title.ifBlank { "BLACKSEA ROBOTICS" }}"
             val finalBody = body.ifBlank { finalTitle }
             val builder = NotificationCompat.Builder(appCtx, channelId)
                 .setSmallIcon(R.drawable.ic_notification)
@@ -868,9 +916,11 @@ object TeamNotificationDispatcher {
 
     private fun roomSummaryNotificationId(
         roomKey: String,
-        teamId: String = PLATFORM_MAIN_TEAM_ID
+        teamId: String = PLATFORM_MAIN_TEAM_ID,
+        userId: String = ""
     ): Int {
-        val composite = if (teamId == PLATFORM_MAIN_TEAM_ID) roomKey else "${teamId}_$roomKey"
+        val base = if (teamId == PLATFORM_MAIN_TEAM_ID) roomKey else "${teamId}_$roomKey"
+        val composite = if (userId.isNotBlank()) "${userId}_$base" else base
         return 3000 + (composite.hashCode() and 0x7FFF)
     }
 

@@ -21,7 +21,7 @@ class BootCompletedReceiver : BroadcastReceiver() {
         ) {
             try {
                 TeamNotificationDispatcher.ensureNotificationChannels(ctx)
-                if (Firebase.auth.currentUser != null) {
+                if (com.example.accounts.MultiAccountManager.getSignedInAccountsWithUsers(ctx).isNotEmpty()) {
                     BackgroundNotificationWorker.schedulePeriodicSync(ctx)
                     BackgroundNotificationWorker.triggerImmediateSync(ctx)
                     RealtimeNotificationService.startIfEnabled(ctx)

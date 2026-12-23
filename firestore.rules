@@ -458,7 +458,10 @@ service cloud.firestore {
       allow delete: if isAuthenticated() && teamId != 'blacksea_robotics' && (
         isPlatformAdmin() ||
         isTeamManager(teamId) ||
-        (resource.data.founderId == request.auth.uid && resource.data.status in ['pending', 'rejected'])
+        (resource.data.founderId == request.auth.uid && (
+          resource.data.status in ['pending', 'rejected'] ||
+          !hasMembership(teamId, request.auth.uid)
+        ))
       );
 
       // --- ISOLATED WORKSPACE SUBCOLLECTIONS FOR APPROVED TEAMS (teamId != blacksea_robotics) ---

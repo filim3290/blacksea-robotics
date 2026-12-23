@@ -162,6 +162,9 @@ async function sendMulticastAndPruneTokens(
     notif_type: baseData.type,
     notif_room_id: baseData.roomId,
     notif_team_id: baseData.teamId,
+    target_uid: notif.recipientUserId && notif.recipientUserId !== "all" && notif.recipientUserId !== "managers" && notif.recipientUserId !== "platform_admins"
+      ? String(notif.recipientUserId)
+      : "",
     open_update_dialog: baseData.openUpdateDialog
   };
 

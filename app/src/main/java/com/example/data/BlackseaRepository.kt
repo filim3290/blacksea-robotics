@@ -69,7 +69,9 @@ import com.example.model.isLegacyBsrMainMember
 import com.example.util.logDebugError
 import com.example.util.logDebugWarn
 import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseAuthRecentLoginRequiredException
+import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.CollectionReference
 import com.google.firebase.firestore.DocumentSnapshot
@@ -252,21 +254,26 @@ fun shouldUserReceiveNotification(
     )
 }
 
-class BlackseaRepository(val db: FirebaseFirestore) {
+class BlackseaRepository(
+    val db: FirebaseFirestore,
+    val auth: FirebaseAuth = Firebase.auth
+) {
 
     constructor(context: Context) : this(
         FirebaseFirestore.getInstance(
             context.applicationContext.getString(R.string.firestore_database_id)
-        )
+        ),
+        Firebase.auth
     )
 
-    private val auth get() = Firebase.auth
+    val currentAuthUser: FirebaseUser?
+        get() = auth.currentUser
 
     private val accountDeleteHttpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
-            .connectTimeout(6, TimeUnit.SECONDS)
-            .readTimeout(10, TimeUnit.SECONDS)
-            .writeTimeout(10, TimeUnit.SECONDS)
+            .connectTimeout(3, TimeUnit.SECONDS)
+            .readTimeout(6, TimeUnit.SECONDS)
+            .writeTimeout(6, TimeUnit.SECONDS)
             .build()
     }
 
@@ -274,13 +281,18 @@ class BlackseaRepository(val db: FirebaseFirestore) {
         get() = try { db.app.applicationContext } catch (_: Exception) { null }
 
     private fun resolveFirebaseStorage(): FirebaseStorage {
+        val fbApp = db.app
         return try {
-            FirebaseStorage.getInstance("gs://gen-lang-client-0922417463.firebasestorage.app")
+            FirebaseStorage.getInstance(fbApp, "gs://gen-lang-client-0922417463.firebasestorage.app")
         } catch (_: Exception) {
             try {
-                FirebaseStorage.getInstance("gs://gen-lang-client-0922417463.appspot.com")
+                FirebaseStorage.getInstance(fbApp, "gs://gen-lang-client-0922417463.appspot.com")
             } catch (_: Exception) {
-                FirebaseStorage.getInstance()
+                try {
+                    FirebaseStorage.getInstance(fbApp)
+                } catch (_: Exception) {
+                    FirebaseStorage.getInstance()
+                }
             }
         }
     }
@@ -1744,24 +1756,28 @@ class BlackseaRepository(val db: FirebaseFirestore) {
         val cleanDesc = description.trim().take(500)
         val cleanMotto = motto.trim().take(120)
         val cleanLogoUrl = logoUrl.trim()
-        val cleanMgrName = managerName.trim().ifBlank { "Takım Kurucusu" }.take(80)
+        val cleanMgrName = managerName.trim()
+            .ifBlank { "Takım Kurucusu" }
+            .let { if (it.length < 2) "Takım Kurucusu" else it }
+            .take(80)
         val cleanMgrContact = managerContact.trim().take(120)
+        val safeFounderEmail = founderEmail.trim().take(150)
+        val safeFounderPhotoUrl = founderPhotoUrl.trim().let { if (it.length <= 480) it else "" }
 
         if (cleanName.length < 2) return Result.failure(IllegalArgumentException("Takım adı en az 2 karakter olmalıdır."))
         if (cleanCode.length < 2) return Result.failure(IllegalArgumentException("Takım kısa kodu en az 2 karakter olmalıdır."))
         if (cleanDesc.length < 5) return Result.failure(IllegalArgumentException("Takım açıklaması en az 5 karakter olmalıdır."))
         if (!isPersonal) {
-            if (cleanComp.length < 2) return Result.failure(IllegalArgumentException("Yarışma/proje alanı boş bırakılamaz."))
+            if (cleanComp.length < 2) return Result.failure(IllegalArgumentException("Yarışma/proje alanı en az 2 karakter olmalıdır."))
             if (cleanSchool.length < 2) return Result.failure(IllegalArgumentException("Okul/kurum adı en az 2 karakter olmalıdır."))
             if (cleanCity.length < 2) return Result.failure(IllegalArgumentException("Şehir bilgisi en az 2 karakter olmalıdır."))
-            if (cleanMgrName.length < 2) return Result.failure(IllegalArgumentException("Takım yöneticisi adı en az 2 karakter olmalıdır."))
-            if (cleanMgrContact.length < 3) return Result.failure(IllegalArgumentException("Yönetici iletişim bilgisi giriniz."))
+            if (cleanMgrContact.length < 3) return Result.failure(IllegalArgumentException("Yönetici iletişim bilgisi en az 3 karakter olmalıdır."))
         }
 
         val uid = try {
             requireUserId()
         } catch (e: Exception) {
-            return Result.failure(e)
+            return Result.failure(IllegalStateException("Ekip oluşturmak için aktif bir Google oturumu gerekiyor."))
         }
 
         // Enforce Free (1 active team) / Plus (3) / Pro (unlimited) creation quota in parallel.
@@ -1831,7 +1847,7 @@ class BlackseaRepository(val db: FirebaseFirestore) {
                 "managerName" to cleanMgrName,
                 "managerContact" to cleanMgrContact,
                 "founderId" to uid,
-                "founderEmail" to founderEmail,
+                "founderEmail" to safeFounderEmail,
                 "status" to TeamStatus.APPROVED,
                 "isMainTeam" to false,
                 "memberCount" to 1L,
@@ -1846,28 +1862,46 @@ class BlackseaRepository(val db: FirebaseFirestore) {
             db.collection("teams").document(teamId).set(payload).await()
 
             // Immediately create founder's active manager membership so they pass Firestore rules for rooms & backup restore.
+            // If membership creation fails, roll back the team doc so the user's creation quota is never poisoned.
             val founderMembershipId = "${teamId}_$uid"
-            db.collection("team_memberships").document(founderMembershipId).set(
-                mapOf(
-                    "teamId" to teamId,
-                    "userId" to uid,
-                    "userName" to cleanMgrName,
-                    "userEmail" to founderEmail,
-                    "userPhotoUrl" to founderPhotoUrl,
-                    "subTeam" to TeamType.MANAGEMENT.displayName,
-                    "role" to "Takım Kaptanı",
-                    "roles" to listOf("Takım Kaptanı"),
-                    "status" to UserStatus.ACTIVE.value,
-                    "isTeamAdmin" to true,
-                    "joinNote" to "Ekip kurucusu",
-                    "createdAt" to FieldValue.serverTimestamp(),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                ),
-                SetOptions.merge()
-            ).await()
+            try {
+                db.collection("team_memberships").document(founderMembershipId).set(
+                    mapOf(
+                        "teamId" to teamId,
+                        "userId" to uid,
+                        "userName" to cleanMgrName,
+                        "userEmail" to safeFounderEmail,
+                        "userPhotoUrl" to safeFounderPhotoUrl,
+                        "subTeam" to TeamType.MANAGEMENT.displayName,
+                        "role" to "Takım Kaptanı",
+                        "roles" to listOf("Takım Kaptanı"),
+                        "status" to UserStatus.ACTIVE.value,
+                        "isTeamAdmin" to true,
+                        "joinNote" to "Ekip kurucusu",
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    ),
+                    SetOptions.merge()
+                ).await()
+            } catch (memErr: Exception) {
+                if (memErr is CancellationException) throw memErr
+                handleFirestoreError(memErr, OperationType.CREATE, "team_memberships/$founderMembershipId")
+                try {
+                    db.collection("teams").document(teamId).delete().await()
+                } catch (_: Exception) {
+                }
+                throw memErr
+            }
 
             // Batch-write all default rooms in a single round-trip (brand-new team has no existing rooms).
-            ensureDefaultRoomsExist(teamId, skipExistenceCheck = true)
+            // Non-fatal: MainScreen.selectActiveTeam also ensures default rooms exist upon entry.
+            try {
+                ensureDefaultRoomsExist(teamId, skipExistenceCheck = true)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (roomErr: Exception) {
+                logDebugWarn("Repository", "Default room batch skipped after team creation for $teamId", roomErr)
+            }
 
             if (backupData != null) {
                 importTeamBackupIntoTeam(
@@ -3485,12 +3519,12 @@ class BlackseaRepository(val db: FirebaseFirestore) {
         }
     }
 
-    suspend fun deleteOwnAccount() {
+    suspend fun deleteOwnAccount(skipRecencyCheck: Boolean = false) {
         val uid = requireUserId()
         val path = "users/$uid"
         val currentUser = auth.currentUser ?: throw IllegalStateException("Aktif oturum bulunamadı.")
         try {
-            // Try fast server-side Cloud Function deletion first (removes Firestore docs, Storage files, and Auth account).
+            // Try server-side Cloud Function deletion first; falls back immediately if endpoint is not deployed (e.g. 404).
             val serverDeleted = try {
                 val idToken = currentUser.getIdToken(false).await()?.token.orEmpty()
                 if (idToken.isNotBlank()) {
@@ -3528,9 +3562,13 @@ class BlackseaRepository(val db: FirebaseFirestore) {
 
             // Check auth recency BEFORE wiping Firestore/Storage in the fallback path so a stale session
             // never destroys profile records before FirebaseAuth rejects currentUser.delete().
-            val lastSignInMs = currentUser.metadata?.lastSignInTimestamp ?: 0L
-            if (lastSignInMs > 0L && (System.currentTimeMillis() - lastSignInMs) > 4L * 60_000L) {
-                throw RecentLoginRequiredException()
+            // Skip this local check right after an explicit reauthenticate() because Android Firebase Auth
+            // does not always refresh metadata.lastSignInTimestamp immediately after reauthentication.
+            if (!skipRecencyCheck) {
+                val lastSignInMs = currentUser.metadata?.lastSignInTimestamp ?: 0L
+                if (lastSignInMs > 0L && (System.currentTimeMillis() - lastSignInMs) > 4L * 60_000L) {
+                    throw RecentLoginRequiredException()
+                }
             }
 
             suspend fun deleteQueryInBatches(querySnap: com.google.firebase.firestore.QuerySnapshot) {
@@ -3657,7 +3695,15 @@ class BlackseaRepository(val db: FirebaseFirestore) {
                 tasks.awaitAll()
             }
 
-            db.collection("users").document(uid).delete().await()
+            // Guarantee users/{uid} is removed from Firestore before deleting Auth (so auth rules allow isOwner(uid)).
+            try {
+                db.collection("users").document(uid).delete().await()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (firstDelErr: Exception) {
+                logDebugWarn("Repository", "First users/$uid delete failed; retrying once", firstDelErr)
+                db.collection("users").document(uid).delete().await()
+            }
 
             try {
                 currentUser.delete().await()

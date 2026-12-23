@@ -15,7 +15,7 @@ class BlackseaApplication : Application() {
             TeamNotificationDispatcher.ensureNotificationChannels(this)
             TeamNotificationDispatcher.cleanupLegacyRealtimeSyncArtifacts(this)
             RealtimeNotificationService.registerNetworkObserver(this)
-            if (Firebase.auth.currentUser != null) {
+            if (com.example.accounts.MultiAccountManager.getSignedInAccountsWithUsers(this).isNotEmpty()) {
                 RealtimeNotificationService.startIfEnabled(this)
                 BackgroundNotificationWorker.schedulePeriodicSync(this)
             }

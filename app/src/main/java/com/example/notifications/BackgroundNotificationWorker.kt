@@ -136,13 +136,18 @@ class BackgroundNotificationWorker(
 
     override suspend fun doWork(): Result {
         TeamNotificationDispatcher.ensureNotificationChannels(applicationContext)
-        val repository = BlackseaRepository(applicationContext)
         val updateManager = AppUpdateManager(applicationContext)
         var shouldRetry = false
 
-        // 1. Sync Firestore notifications independently if signed in (multi-team isolated queries)
-        val currentUser = Firebase.auth.currentUser
-        if (currentUser != null) {
+        // 1. Sync Firestore notifications independently for EVERY saved signed-in account
+        val signedInAccounts = com.example.accounts.MultiAccountManager.getSignedInAccountsWithUsers(applicationContext)
+        val activeUid = com.example.accounts.MultiAccountManager.activeUid.value
+        val hasMultipleAccounts = signedInAccounts.size > 1
+        val repositoryForUpdates = com.example.accounts.MultiAccountManager.getActiveRepository(applicationContext)
+
+        for ((acct, currentUser) in signedInAccounts) {
+            val repository = com.example.accounts.MultiAccountManager.getRepositoryForUid(applicationContext, acct.uid)
+                ?: continue
             try {
                 val profile = repository.getUserProfile(currentUser.uid)
                 val isPlatformAdmin = profile?.isPlatformManagerAccount() == true ||
@@ -206,27 +211,36 @@ class BackgroundNotificationWorker(
                                 notifications = filtered
                             )
                         } else {
+                            val acctLabel = if (hasMultipleAccounts && acct.uid != activeUid) {
+                                acct.shortLabel()
+                            } else {
+                                ""
+                            }
                             TeamNotificationDispatcher.processNotifications(
                                 context = applicationContext,
                                 userId = currentUser.uid,
                                 notifications = filtered,
-                                userCreatedAtMs = joinMs
+                                userCreatedAtMs = joinMs,
+                                accountLabel = acctLabel
                             )
                         }
                     } else {
                         shouldRetry = true
                     }
-                    RealtimeNotificationService.startIfEnabled(applicationContext)
                 }
             } catch (ce: CancellationException) {
                 throw ce
             } catch (e: Exception) {
-                logDebugWarn(TAG, "Background Firestore notification sync failed", e)
+                logDebugWarn(TAG, "Background Firestore notification sync failed for ${acct.uid}", e)
                 shouldRetry = true
             }
         }
+        if (signedInAccounts.isNotEmpty()) {
+            RealtimeNotificationService.startIfEnabled(applicationContext)
+        }
 
         // 2. Always check GitHub Releases & Firestore app_config/latest_update independently
+        val hasSignedIn = signedInAccounts.isNotEmpty()
         try {
             val releaseCheck = updateManager.checkLatestReleaseDetailed(forceRefresh = true)
             when (releaseCheck) {
@@ -239,8 +253,8 @@ class BackgroundNotificationWorker(
                 }
                 is UpdateCheckResult.UpToDate,
                 is UpdateCheckResult.NoReleaseFound -> {
-                    val hasFirestoreUpdate = if (currentUser != null) {
-                        checkFirestoreLatestUpdate(repository, updateManager)
+                    val hasFirestoreUpdate = if (hasSignedIn) {
+                        checkFirestoreLatestUpdate(repositoryForUpdates, updateManager)
                     } else {
                         false
                     }
@@ -251,8 +265,8 @@ class BackgroundNotificationWorker(
                 is UpdateCheckResult.ApkAssetMissing,
                 is UpdateCheckResult.NetworkError,
                 is UpdateCheckResult.ApiError -> {
-                    if (currentUser != null) {
-                        checkFirestoreLatestUpdate(repository, updateManager)
+                    if (hasSignedIn) {
+                        checkFirestoreLatestUpdate(repositoryForUpdates, updateManager)
                     }
                 }
             }

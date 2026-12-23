@@ -1,11 +1,9 @@
 package com.example.notifications
 
 import com.example.BuildConfig
-import com.example.data.BlackseaRepository
+import com.example.accounts.MultiAccountManager
 import com.example.model.PLATFORM_MAIN_TEAM_ID
 import com.example.util.logDebugWarn
-import com.google.firebase.Firebase
-import com.google.firebase.auth.auth
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
 import kotlinx.coroutines.CoroutineScope
@@ -23,13 +21,22 @@ class BlackseaFirebaseMessagingService : FirebaseMessagingService() {
         if (token.isBlank()) return
         serviceScope.launch {
             try {
-                val repo = BlackseaRepository(applicationContext)
-                repo.registerFcmToken(
-                    context = applicationContext,
-                    explicitToken = token,
-                    appVersionName = BuildConfig.VERSION_NAME,
-                    appVersionCode = BuildConfig.VERSION_CODE
-                )
+                // Keep the refreshed FCM token registered under EVERY saved account on this device
+                // so inactive accounts continue receiving push alerts.
+                val accounts = MultiAccountManager.getSignedInAccountsWithUsers(applicationContext)
+                for ((acct, _) in accounts) {
+                    try {
+                        val repo = MultiAccountManager.getRepositoryForUid(applicationContext, acct.uid)
+                        repo?.registerFcmToken(
+                            context = applicationContext,
+                            explicitToken = token,
+                            appVersionName = BuildConfig.VERSION_NAME,
+                            appVersionCode = BuildConfig.VERSION_CODE
+                        )
+                    } catch (acctErr: Exception) {
+                        logDebugWarn("FCMService", "Failed syncing refreshed FCM token for ${acct.uid}", acctErr)
+                    }
+                }
             } catch (e: Exception) {
                 logDebugWarn("FCMService", "Failed syncing refreshed FCM token", e)
             }
@@ -38,6 +45,7 @@ class BlackseaFirebaseMessagingService : FirebaseMessagingService() {
 
     override fun onMessageReceived(message: RemoteMessage) {
         super.onMessageReceived(message)
+        MultiAccountManager.ensureInitialized(applicationContext)
         val data = message.data
         val title = data["title"]?.takeIf { it.isNotBlank() }
             ?: message.notification?.title?.takeIf { it.isNotBlank() }
@@ -54,9 +62,21 @@ class BlackseaFirebaseMessagingService : FirebaseMessagingService() {
         val openUpdate = (data["open_update_dialog"] ?: data["openUpdateDialog"])
             .equals("true", ignoreCase = true)
 
+        val savedAccounts = MultiAccountManager.savedAccounts.value
+        val activeUid = MultiAccountManager.activeUid.value
+        val targetUid = (data["target_uid"] ?: data["recipientUserId"])
+            ?.takeIf { it.isNotBlank() && it !in setOf("all", "managers", "platform_admins") }
+            ?: activeUid.orEmpty()
+
+        val accountLabel = if (savedAccounts.size > 1 && targetUid.isNotBlank() && targetUid != activeUid) {
+            MultiAccountManager.getAccount(targetUid)?.shortLabel().orEmpty()
+        } else {
+            ""
+        }
+
         TeamNotificationDispatcher.dispatchRemoteNotification(
             context = applicationContext,
-            currentUserId = try { Firebase.auth.currentUser?.uid } catch (_: Exception) { null },
+            currentUserId = targetUid.ifBlank { null },
             notifId = notifId,
             type = type,
             title = title,
@@ -64,7 +84,8 @@ class BlackseaFirebaseMessagingService : FirebaseMessagingService() {
             teamId = teamId,
             teamName = teamName,
             roomId = roomId,
-            openUpdateDialog = openUpdate
+            openUpdateDialog = openUpdate,
+            accountLabel = accountLabel
         )
     }
 

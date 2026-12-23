@@ -120,8 +120,10 @@ fun ProfileScreen(
     onNavigateToAdmin: () -> Unit = {},
     onNavigateToMembership: (() -> Unit)? = null,
     onSwitchTeam: () -> Unit = {},
-    onDeleteStarting: () -> Unit = {},
-    onDeleteFailed: () -> Unit = {},
+    accountCount: Int = 1,
+    inactiveUnreadCount: Int = 0,
+    onOpenAccountSwitcher: (() -> Unit)? = null,
+    onConfirmDeleteAccount: () -> Unit = {},
     onSignOut: () -> Unit,
     onAccountDeleted: () -> Unit = onSignOut,
     modifier: Modifier = Modifier
@@ -138,7 +140,6 @@ fun ProfileScreen(
     var isLeavingTeam by remember { mutableStateOf(false) }
     var showDeleteStep1 by remember { mutableStateOf(false) }
     var showDeleteStep2 by remember { mutableStateOf(false) }
-    var showReauthRequiredDialog by remember { mutableStateOf(false) }
     var isDeletingAccount by remember { mutableStateOf(false) }
     var showBlockedUsersDialog by remember { mutableStateOf(false) }
     var showPrivacyDialog by remember { mutableStateOf(false) }
@@ -189,6 +190,19 @@ fun ProfileScreen(
                     .padding(24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
+                if (onOpenAccountSwitcher != null) {
+                    val switchLabel = currentUserProfile?.username?.takeIf { it.isNotBlank() }?.let { "@$it" }
+                        ?: currentUserProfile?.getFullName()?.takeIf { it.isNotBlank() }
+                        ?: currentUserProfile?.email?.substringBefore("@")?.takeIf { it.isNotBlank() }
+                        ?: "Hesaplarım"
+                    com.example.ui.components.ProfileAccountSwitcherPill(
+                        label = switchLabel,
+                        inactiveUnreadCount = inactiveUnreadCount,
+                        accountCount = accountCount,
+                        onClick = onOpenAccountSwitcher
+                    )
+                    Spacer(modifier = Modifier.height(14.dp))
+                }
                 Box(
                     modifier = Modifier
                         .size(80.dp)
@@ -1021,32 +1035,8 @@ fun ProfileScreen(
             confirmButton = {
                 Button(
                     onClick = {
-                        isDeletingAccount = true
-                        onDeleteStarting()
-                        scope.launch {
-                            try {
-                                repository.deleteOwnAccount()
-                                showDeleteStep2 = false
-                                Toast.makeText(context, "Hesabınız kalıcı olarak silindi.", Toast.LENGTH_LONG).show()
-                                onAccountDeleted()
-                            } catch (ce: CancellationException) {
-                                onDeleteFailed()
-                                throw ce
-                            } catch (_: RecentLoginRequiredException) {
-                                onDeleteFailed()
-                                showDeleteStep2 = false
-                                showReauthRequiredDialog = true
-                            } catch (e: Exception) {
-                                onDeleteFailed()
-                                Toast.makeText(
-                                    context,
-                                    sanitizeUserErrorMessage(e, "Hesap silinemedi. Lütfen tekrar deneyin."),
-                                    Toast.LENGTH_LONG
-                                ).show()
-                            } finally {
-                                isDeletingAccount = false
-                            }
-                        }
+                        showDeleteStep2 = false
+                        onConfirmDeleteAccount()
                     },
                     enabled = !isDeletingAccount,
                     colors = ButtonDefaults.buttonColors(
@@ -1078,109 +1068,6 @@ fun ProfileScreen(
         )
     }
 
-    if (showReauthRequiredDialog && repository != null) {
-        AlertDialog(
-            onDismissRequest = { if (!isDeletingAccount) showReauthRequiredDialog = false },
-            icon = {
-                Icon(
-                    imageVector = Icons.Default.Security,
-                    contentDescription = "Yeniden Doğrulama",
-                    tint = ext.dangerText,
-                    modifier = Modifier.size(32.dp)
-                )
-            },
-            title = {
-                Text("Google Hesabınızı Doğrulayın", fontWeight = FontWeight.Bold)
-            },
-            text = {
-                Text(
-                    "Güvenlik gereği hesabınızı kalıcı olarak silmeden önce Google hesabınızla yeniden doğrulama yapmanız gerekiyor.",
-                    color = ext.textSecondary,
-                    fontSize = 13.sp,
-                    lineHeight = 19.sp
-                )
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        val activity = context.findActivity()
-                        val clientId = try {
-                            context.getString(R.string.default_web_client_id)
-                        } catch (_: Exception) {
-                            ""
-                        }
-                        if (activity == null || clientId.isBlank()) {
-                            Toast.makeText(context, "Google doğrulama başlatılamadı.", Toast.LENGTH_LONG).show()
-                            return@Button
-                        }
-                        isDeletingAccount = true
-                        scope.launch {
-                            try {
-                                val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId).build()
-                                val request = GetCredentialRequest.Builder().addCredentialOption(signInOption).build()
-                                val result = credentialManager.getCredential(activity, request)
-                                val credential = result.credential
-                                if (credential is CustomCredential && credential.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
-                                    val googleIdToken = GoogleIdTokenCredential.createFrom(credential.data).idToken
-                                    val authCred = GoogleAuthProvider.getCredential(googleIdToken, null)
-                                    val firebaseUser = Firebase.auth.currentUser
-                                        ?: throw IllegalStateException("Oturum bulunamadı.")
-                                    firebaseUser.reauthenticate(authCred).await()
-                                    onDeleteStarting()
-                                    repository.deleteOwnAccount()
-                                    showReauthRequiredDialog = false
-                                    Toast.makeText(context, "Hesabınız kalıcı olarak silindi.", Toast.LENGTH_LONG).show()
-                                    onAccountDeleted()
-                                } else {
-                                    Toast.makeText(context, "Google kimlik doğrulaması geçersiz.", Toast.LENGTH_LONG).show()
-                                }
-                            } catch (ce: CancellationException) {
-                                onDeleteFailed()
-                                throw ce
-                            } catch (_: GetCredentialCancellationException) {
-                                onDeleteFailed()
-                                Toast.makeText(context, "Doğrulama iptal edildi.", Toast.LENGTH_SHORT).show()
-                            } catch (e: Exception) {
-                                onDeleteFailed()
-                                Toast.makeText(
-                                    context,
-                                    sanitizeUserErrorMessage(e, "Yeniden doğrulama başarısız oldu."),
-                                    Toast.LENGTH_LONG
-                                ).show()
-                            } finally {
-                                isDeletingAccount = false
-                            }
-                        }
-                    },
-                    enabled = !isDeletingAccount,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = ext.dangerSolid,
-                        contentColor = Color.White
-                    ),
-                    modifier = Modifier.heightIn(min = 48.dp).testTag("reauth_delete_account_button")
-                ) {
-                    if (isDeletingAccount) {
-                        CircularProgressIndicator(
-                            color = Color.White,
-                            modifier = Modifier.size(18.dp),
-                            strokeWidth = 2.dp
-                        )
-                    } else {
-                        Text("Google ile Yeniden Doğrula ve Sil", fontWeight = FontWeight.Bold)
-                    }
-                }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = { showReauthRequiredDialog = false },
-                    enabled = !isDeletingAccount,
-                    modifier = Modifier.heightIn(min = 48.dp)
-                ) {
-                    Text("İptal")
-                }
-            }
-        )
-    }
 
     if (showAvatarPickerDialog && repository != null && currentUserProfile != null) {
         AvatarPickerDialog(

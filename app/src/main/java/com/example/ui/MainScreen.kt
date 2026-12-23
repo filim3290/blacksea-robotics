@@ -184,8 +184,10 @@ fun MainScreen(
     isSelfDeleting: Boolean = false,
     onConsumeNotificationNav: () -> Unit = {},
     onShowUpdateDialog: (com.example.update.AppReleaseInfo) -> Unit = {},
-    onDeleteStarting: () -> Unit = {},
-    onDeleteFailed: () -> Unit = {},
+    accountCount: Int = 1,
+    inactiveUnreadCount: Int = 0,
+    onOpenAccountSwitcher: (() -> Unit)? = null,
+    onConfirmDeleteAccount: () -> Unit = {},
     onSignOut: () -> Unit,
     onAccountDeleted: () -> Unit = onSignOut
 ) {
@@ -209,7 +211,20 @@ fun MainScreen(
                 .navigationBarsPadding(),
             contentAlignment = Alignment.Center
         ) {
-            CircularProgressIndicator(color = ext.accentBlue)
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                CircularProgressIndicator(color = ext.accentBlue)
+                if (isSelfDeleting) {
+                    Text(
+                        text = "Hesabınız kalıcı olarak siliniyor...",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = ext.textSecondary
+                    )
+                }
+            }
         }
         return
     }
@@ -279,7 +294,7 @@ fun MainScreen(
 
     val isPlatformAdmin = remember(currentUserProfile) {
         currentUserProfile?.isPlatformManagerAccount() == true ||
-            Firebase.auth.currentUser?.email?.trim().equals(PLATFORM_FOUNDER_EMAIL, ignoreCase = true)
+            repository.currentAuthUser?.email?.trim().equals(PLATFORM_FOUNDER_EMAIL, ignoreCase = true)
     }
 
     LaunchedEffect(currentUserId, currentUserProfile?.email, isPlatformAdmin) {
@@ -780,7 +795,25 @@ fun MainScreen(
                         NavigationRailItem(
                             selected = currentTab == NavItem.PROFILE,
                             onClick = { currentTab = NavItem.PROFILE },
-                            icon = { Icon(Icons.Default.Person, contentDescription = "Profil") },
+                            icon = {
+                                BadgedBox(
+                                    badge = {
+                                        if (inactiveUnreadCount > 0) {
+                                            Badge(
+                                                containerColor = ext.dangerSolid,
+                                                contentColor = Color.White
+                                            ) {
+                                                Text(
+                                                    text = if (inactiveUnreadCount > 9) "9+" else "$inactiveUnreadCount",
+                                                    fontSize = 9.sp
+                                                )
+                                            }
+                                        }
+                                    }
+                                ) {
+                                    Icon(Icons.Default.Person, contentDescription = "Profil")
+                                }
+                            },
                             label = { Text("Profil", fontSize = 11.sp) },
                             colors = railColors,
                             modifier = Modifier.testTag("nav_rail_profile")
@@ -864,8 +897,10 @@ fun MainScreen(
                                     currentTab = NavItem.HOME
                                 },
                                 onSignOut = onSignOut,
-                                onDeleteStarting = onDeleteStarting,
-                                onDeleteFailed = onDeleteFailed,
+                                accountCount = accountCount,
+                                inactiveUnreadCount = inactiveUnreadCount,
+                                onOpenAccountSwitcher = onOpenAccountSwitcher,
+                                onConfirmDeleteAccount = onConfirmDeleteAccount,
                                 onAccountDeleted = onAccountDeleted
                             )
                         }
@@ -1081,7 +1116,25 @@ fun MainScreen(
                             NavigationBarItem(
                                 selected = currentTab == NavItem.PROFILE,
                                 onClick = { currentTab = NavItem.PROFILE },
-                                icon = { Icon(Icons.Default.Person, contentDescription = "Profil") },
+                                icon = {
+                                    BadgedBox(
+                                        badge = {
+                                            if (inactiveUnreadCount > 0) {
+                                                Badge(
+                                                    containerColor = ext.dangerSolid,
+                                                    contentColor = Color.White
+                                                ) {
+                                                    Text(
+                                                        text = if (inactiveUnreadCount > 9) "9+" else "$inactiveUnreadCount",
+                                                        fontSize = 9.sp
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    ) {
+                                        Icon(Icons.Default.Person, contentDescription = "Profil")
+                                    }
+                                },
                                 label = { Text("Profil", fontSize = 11.sp) },
                                 colors = navBarColors,
                                 modifier = Modifier.testTag("nav_profile")
@@ -1164,8 +1217,10 @@ fun MainScreen(
                                     currentTab = NavItem.HOME
                                 },
                                 onSignOut = onSignOut,
-                                onDeleteStarting = onDeleteStarting,
-                                onDeleteFailed = onDeleteFailed,
+                                accountCount = accountCount,
+                                inactiveUnreadCount = inactiveUnreadCount,
+                                onOpenAccountSwitcher = onOpenAccountSwitcher,
+                                onConfirmDeleteAccount = onConfirmDeleteAccount,
                                 onAccountDeleted = onAccountDeleted
                             )
                         }
@@ -1256,8 +1311,10 @@ private fun ScreenContent(
     onNavigateToMembership: (() -> Unit)? = null,
     onSwitchTeam: () -> Unit = {},
     onTeamDeleted: () -> Unit = onSwitchTeam,
-    onDeleteStarting: () -> Unit = {},
-    onDeleteFailed: () -> Unit = {},
+    accountCount: Int = 1,
+    inactiveUnreadCount: Int = 0,
+    onOpenAccountSwitcher: (() -> Unit)? = null,
+    onConfirmDeleteAccount: () -> Unit = {},
     onSignOut: () -> Unit,
     onAccountDeleted: () -> Unit = onSignOut
 ) {
@@ -1350,8 +1407,10 @@ private fun ScreenContent(
                 onNavigateToAdmin = onNavigateToAdmin,
                 onNavigateToMembership = onNavigateToMembership,
                 onSwitchTeam = onSwitchTeam,
-                onDeleteStarting = onDeleteStarting,
-                onDeleteFailed = onDeleteFailed,
+                accountCount = accountCount,
+                inactiveUnreadCount = inactiveUnreadCount,
+                onOpenAccountSwitcher = onOpenAccountSwitcher,
+                onConfirmDeleteAccount = onConfirmDeleteAccount,
                 onSignOut = onSignOut,
                 onAccountDeleted = onAccountDeleted
             )
