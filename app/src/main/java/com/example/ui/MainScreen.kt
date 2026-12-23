@@ -187,6 +187,7 @@ fun MainScreen(
     accountCount: Int = 1,
     inactiveUnreadCount: Int = 0,
     onOpenAccountSwitcher: (() -> Unit)? = null,
+    onQuickSwitchAccount: () -> Unit = {},
     onConfirmDeleteAccount: () -> Unit = {},
     onSignOut: () -> Unit,
     onAccountDeleted: () -> Unit = onSignOut
@@ -256,11 +257,7 @@ fun MainScreen(
                 }
             },
             onDeclineAndSignOut = {
-                appSignOut(
-                    credentialManager = credentialManager,
-                    scope = scope,
-                    onSignOutComplete = onSignOut
-                )
+                onSignOut()
             }
         )
         return
@@ -362,6 +359,17 @@ fun MainScreen(
     val workspaceRepo = remember(repository) { WorkspaceRepository(repository) }
     var activeTeamId by rememberSaveable(currentUserId) { mutableStateOf<String?>(null) }
     var currentTab by remember { mutableStateOf(NavItem.HOME) }
+    var lastProfileTapMs by remember { androidx.compose.runtime.mutableLongStateOf(0L) }
+    val handleProfileTabClick: () -> Unit = {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (lastProfileTapMs > 0L && (now - lastProfileTapMs) in 1L..380L) {
+            lastProfileTapMs = 0L
+            onQuickSwitchAccount()
+        } else {
+            lastProfileTapMs = now
+            currentTab = NavItem.PROFILE
+        }
+    }
     var selectedRoomIdForNavigation by remember { mutableStateOf("general") }
     var materialsInitialSection by rememberSaveable { mutableStateOf("files") }
     var adminInitialSection by remember { mutableStateOf("members") }
@@ -794,7 +802,7 @@ fun MainScreen(
 
                         NavigationRailItem(
                             selected = currentTab == NavItem.PROFILE,
-                            onClick = { currentTab = NavItem.PROFILE },
+                            onClick = handleProfileTabClick,
                             icon = {
                                 BadgedBox(
                                     badge = {
@@ -1115,7 +1123,7 @@ fun MainScreen(
 
                             NavigationBarItem(
                                 selected = currentTab == NavItem.PROFILE,
-                                onClick = { currentTab = NavItem.PROFILE },
+                                onClick = handleProfileTabClick,
                                 icon = {
                                     BadgedBox(
                                         badge = {

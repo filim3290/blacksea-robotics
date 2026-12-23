@@ -152,7 +152,13 @@ object RealtimeNotificationService {
                             if (updateJob?.isActive != true) {
                                 val updateRepo = MultiAccountManager.getActiveRepository(appCtx)
                                 updateJob = launch {
-                                    observeRemoteAppUpdates(appCtx, updateRepo, updateManager)
+                                    var updateRetryMs = 5_000L
+                                    while (kotlinx.coroutines.currentCoroutineContext().isActive) {
+                                        val done = observeRemoteAppUpdates(appCtx, updateRepo, updateManager)
+                                        if (done) break
+                                        delay(updateRetryMs)
+                                        updateRetryMs = (updateRetryMs * 2L).coerceAtMost(30_000L)
+                                    }
                                 }
                             }
 
@@ -164,12 +170,18 @@ object RealtimeNotificationService {
                                     val user = MultiAccountManager.getFirebaseUserForUid(appCtx, acct.uid)
                                         ?: return@forEach
                                     perAccountJobs[acct.uid] = launch {
-                                        listenForAccountNotifications(
-                                            appCtx = appCtx,
-                                            uid = acct.uid,
-                                            userEmail = user.email.orEmpty(),
-                                            repository = repo
-                                        )
+                                        var retryDelayMs = 3_000L
+                                        while (kotlinx.coroutines.currentCoroutineContext().isActive) {
+                                            val completedNormally = listenForAccountNotifications(
+                                                appCtx = appCtx,
+                                                uid = acct.uid,
+                                                userEmail = user.email.orEmpty(),
+                                                repository = repo
+                                            )
+                                            if (completedNormally) break
+                                            delay(retryDelayMs)
+                                            retryDelayMs = (retryDelayMs * 2L).coerceAtMost(30_000L)
+                                        }
                                     }
                                 }
                             }
@@ -194,7 +206,7 @@ object RealtimeNotificationService {
         uid: String,
         userEmail: String,
         repository: BlackseaRepository
-    ) {
+    ): Boolean {
         try {
             combine(
                 repository.observeUserProfileState(uid),
@@ -337,10 +349,12 @@ object RealtimeNotificationService {
                         )
                     }
                 }
+            return true
         } catch (ce: CancellationException) {
             throw ce
         } catch (e: Exception) {
             logDebugWarn(TAG, "RealtimeNotificationService stream error for $uid", e)
+            return false
         }
     }
 
@@ -384,7 +398,7 @@ object RealtimeNotificationService {
         appCtx: Context,
         repository: BlackseaRepository,
         updateManager: AppUpdateManager
-    ) {
+    ): Boolean {
         try {
             repository.db.collection("app_config").document("latest_update")
                 .snapshots()
@@ -434,10 +448,12 @@ object RealtimeNotificationService {
                         release = release
                     )
                 }
+            return true
         } catch (ce: CancellationException) {
             throw ce
         } catch (e: Exception) {
             logDebugWarn(TAG, "Remote app update observation error", e)
+            return false
         }
     }
 }

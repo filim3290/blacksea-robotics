@@ -1,23 +1,26 @@
 package com.example
 
 import android.app.Application
+import com.example.accounts.MultiAccountManager
 import com.example.notifications.BackgroundNotificationWorker
+import com.example.notifications.PersistentNotificationService
 import com.example.notifications.RealtimeNotificationService
 import com.example.notifications.TeamNotificationDispatcher
 import com.example.util.logDebugWarn
-import com.google.firebase.Firebase
-import com.google.firebase.auth.auth
 
 class BlackseaApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         try {
+            MultiAccountManager.ensureInitialized(this)
             TeamNotificationDispatcher.ensureNotificationChannels(this)
             TeamNotificationDispatcher.cleanupLegacyRealtimeSyncArtifacts(this)
+            PersistentNotificationService.ensureServiceChannel(this)
             RealtimeNotificationService.registerNetworkObserver(this)
-            if (com.example.accounts.MultiAccountManager.getSignedInAccountsWithUsers(this).isNotEmpty()) {
+            if (MultiAccountManager.getSignedInAccountsWithUsers(this).isNotEmpty()) {
                 RealtimeNotificationService.startIfEnabled(this)
                 BackgroundNotificationWorker.schedulePeriodicSync(this)
+                PersistentNotificationService.start(this)
             }
         } catch (e: Exception) {
             logDebugWarn("BlackseaApplication", "Startup notification initialization failed", e)

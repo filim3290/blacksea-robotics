@@ -1102,17 +1102,19 @@ fun ProfileScreen(
                 Text("Oturumu Kapat", fontWeight = FontWeight.Bold)
             },
             text = {
-                Text("Oturumu kapatmak istediğinize emin misiniz? Tekrar giriş yapmanız gerekecektir.")
+                Text(
+                    if (accountCount > 1) {
+                        "Bu hesaptan çıkış yapılacak ve diğer kayıtlı hesabınıza geçilecek."
+                    } else {
+                        "Oturumu kapatmak istediğinize emin misiniz? Tekrar giriş yapmanız gerekecektir."
+                    }
+                )
             },
             confirmButton = {
                 Button(
                     onClick = {
                         showSignOutConfirmation = false
-                        appSignOut(
-                            credentialManager = credentialManager,
-                            scope = scope,
-                            onSignOutComplete = onSignOut
-                        )
+                        onSignOut()
                     },
                     colors = ButtonDefaults.buttonColors(
                         containerColor = ext.dangerSolid,

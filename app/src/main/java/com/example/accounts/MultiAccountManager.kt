@@ -150,6 +150,30 @@ object SavedAccountCodec {
         }
         return remaining.maxByOrNull { it.lastUsedMs }?.uid
     }
+
+    /**
+     * Picks the next account to switch to on a double-tap of the Profile navigation item.
+     * Prefers an inactive account with unread notifications; otherwise cycles round-robin
+     * through [accounts]. Returns null when fewer than 2 accounts are saved.
+     */
+    fun selectNextQuickSwitchAccount(
+        accounts: List<SavedAccount>,
+        activeUid: String?,
+        unreadByUid: Map<String, Int> = emptyMap()
+    ): SavedAccount? {
+        if (accounts.size < 2) return null
+        val unreadTarget = accounts.firstOrNull { acct ->
+            acct.uid != activeUid && (unreadByUid[acct.uid] ?: 0) > 0
+        }
+        if (unreadTarget != null) return unreadTarget
+
+        val currentIndex = accounts.indexOfFirst { it.uid == activeUid }
+        return if (currentIndex in accounts.indices) {
+            accounts[(currentIndex + 1) % accounts.size]
+        } else {
+            accounts.firstOrNull { it.uid != activeUid }
+        }
+    }
 }
 
 /**
@@ -544,12 +568,6 @@ object MultiAccountManager {
             } catch (_: Exception) {
             }
         }
-        val fbAuth = getAuthForUid(appCtx, uid)
-        try {
-            fbAuth?.signOut()
-        } catch (_: Exception) {
-        }
-        repoCache.remove(uid)
         val nextActive = synchronized(initLock) {
             val remaining = _savedAccounts.value.filterNot { it.uid == uid }
             val next = if (_activeUid.value == uid) {
@@ -564,9 +582,18 @@ object MultiAccountManager {
             persistLocked(appCtx, remaining, next)
             next
         }
-        if (acct != null && !acct.usesDefaultApp) {
-            // Keep named app cached safely; deleting inside Firebase can race with listeners.
+        val fbAuth = getAuthForUid(appCtx, uid) ?: if (acct?.usesDefaultApp == true) Firebase.auth else {
+            try {
+                FirebaseApp.getApps(appCtx).firstOrNull { it.name == namedAppName(uid) }?.let { FirebaseAuth.getInstance(it) }
+            } catch (_: Exception) {
+                null
+            }
         }
+        try {
+            fbAuth?.signOut()
+        } catch (_: Exception) {
+        }
+        repoCache.remove(uid)
         return nextActive
     }
 

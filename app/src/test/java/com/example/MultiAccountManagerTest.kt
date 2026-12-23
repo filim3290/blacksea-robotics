@@ -151,4 +151,47 @@ class MultiAccountManagerTest {
         TeamNotificationDispatcher.setActiveChatRoom(ctx, userId = "", roomId = null)
         TeamNotificationDispatcher.setAppForeground(ctx, userId = null, inForeground = false)
     }
+
+    @Test
+    fun selectNextQuickSwitchAccountPrioritizesUnreadThenRoundRobins() {
+        val a = SavedAccount(uid = "a", displayName = "Bir")
+        val b = SavedAccount(uid = "b", displayName = "İki")
+        val c = SavedAccount(uid = "c", displayName = "Üç")
+
+        // Single account -> null (UI opens add-account switcher instead)
+        assertNull(SavedAccountCodec.selectNextQuickSwitchAccount(listOf(a), activeUid = "a"))
+
+        // No unread -> strict round-robin with wrap-around
+        assertEquals("b", SavedAccountCodec.selectNextQuickSwitchAccount(listOf(a, b, c), activeUid = "a")?.uid)
+        assertEquals("c", SavedAccountCodec.selectNextQuickSwitchAccount(listOf(a, b, c), activeUid = "b")?.uid)
+        assertEquals("a", SavedAccountCodec.selectNextQuickSwitchAccount(listOf(a, b, c), activeUid = "c")?.uid)
+
+        // Inactive account with unread takes priority over round-robin order
+        assertEquals(
+            "c",
+            SavedAccountCodec.selectNextQuickSwitchAccount(
+                accounts = listOf(a, b, c),
+                activeUid = "a",
+                unreadByUid = mapOf("a" to 5, "c" to 1)
+            )?.uid
+        )
+
+        // Active account missing -> picks first non-matching account
+        assertEquals("a", SavedAccountCodec.selectNextQuickSwitchAccount(listOf(a, b), activeUid = "missing")?.uid)
+    }
+
+    @Test
+    fun persistentServiceChannelIsCreatedQuietlyWithoutDisturbingLegacyCleanup() {
+        val ctx = RuntimeEnvironment.getApplication()
+        com.example.notifications.PersistentNotificationService.ensureServiceChannel(ctx)
+        TeamNotificationDispatcher.ensureNotificationChannels(ctx)
+        val nm = ctx.getSystemService(android.app.NotificationManager::class.java)!!
+        val serviceChannel = nm.getNotificationChannel(
+            com.example.notifications.PersistentNotificationService.CHANNEL_PERSISTENT_SYNC
+        )
+        assertTrue(serviceChannel != null)
+        assertEquals(android.app.NotificationManager.IMPORTANCE_MIN, serviceChannel!!.importance)
+        assertNull(serviceChannel.sound)
+        assertFalse(serviceChannel.canShowBadge())
+    }
 }
