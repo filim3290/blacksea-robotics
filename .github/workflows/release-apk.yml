@@ -131,9 +131,16 @@ jobs:
           PY
 
       - name: Prepare Secrets & Environment (.env)
+        env:
+          FCM_WORKER_URL: ${{ secrets.FCM_WORKER_URL }}
         run: |
           : > .env
-          echo ".env hazırlandı (AI özelliği kaldırıldığı için ek AI değişkeni gerekmiyor)."
+          if [ -n "${FCM_WORKER_URL:-}" ]; then
+            printf 'FCM_WORKER_URL=%s\n' "${FCM_WORKER_URL}" >> .env
+            echo ".env hazırlandı (FCM_WORKER_URL tanımlı)."
+          else
+            echo ".env hazırlandı (FCM_WORKER_URL henüz tanımlanmadı)."
+          fi
 
       - name: Setup Permanent Release Keystore
         env:

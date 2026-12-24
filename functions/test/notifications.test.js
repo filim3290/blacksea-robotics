@@ -208,6 +208,32 @@ test("resolveTeamNotificationRecipients filters message rooms when targetSubTeam
     memberships
   );
   assert.deepEqual(joined, ["u_mech"]);
+
+  const invite = resolveTeamNotificationRecipients(
+    {
+      id: "inv_1",
+      teamId: "team_a",
+      type: "team_invite_received",
+      targetId: "invite_doc_1",
+      recipientUserId: "outsider_uid",
+      actorId: "u_mgr"
+    },
+    memberships
+  );
+  assert.deepEqual(invite, ["outsider_uid"]);
+
+  const teamApproved = resolveTeamNotificationRecipients(
+    {
+      id: "app_1",
+      teamId: "team_new",
+      type: "team_application_approved",
+      targetId: "team_new",
+      recipientUserId: "founder_uid",
+      actorId: "platform_admin"
+    },
+    []
+  );
+  assert.deepEqual(teamApproved, ["founder_uid"]);
 });
 
 test("groupTokensByToken preserves all UIDs sharing a physical device token and builds target_uids payload", () => {

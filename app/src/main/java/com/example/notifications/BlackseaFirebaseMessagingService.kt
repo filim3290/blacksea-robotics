@@ -9,14 +9,15 @@ import com.google.firebase.messaging.RemoteMessage
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 
 class BlackseaFirebaseMessagingService : FirebaseMessagingService() {
 
-    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-
     companion object {
+        // Process-lifetime scope so Android tearing down the Service right after onNewToken()
+        // returns does not cancel the Firestore token update mid-flight.
+        private val tokenSyncScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
         internal fun resolveTargetUidsForDevice(
             singleTargetUid: String?,
             targetUidsCsv: String?,
@@ -56,7 +57,7 @@ class BlackseaFirebaseMessagingService : FirebaseMessagingService() {
     override fun onNewToken(token: String) {
         super.onNewToken(token)
         if (token.isBlank()) return
-        serviceScope.launch {
+        tokenSyncScope.launch {
             try {
                 MultiAccountManager.syncFcmTokenForAllAccounts(
                     context = applicationContext,
@@ -128,10 +129,5 @@ class BlackseaFirebaseMessagingService : FirebaseMessagingService() {
                 deepLink = deepLink
             )
         }
-    }
-
-    override fun onDestroy() {
-        serviceScope.cancel()
-        super.onDestroy()
     }
 }

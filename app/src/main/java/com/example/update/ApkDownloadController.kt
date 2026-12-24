@@ -187,7 +187,7 @@ object ApkDownloadController {
     private val isCancelledRequested = AtomicBoolean(false)
     private val isWorkerRunning = AtomicBoolean(false)
 
-    private val httpClient = OkHttpClient.Builder()
+    private val httpClient = com.example.util.SharedHttpClient.base.newBuilder()
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(45, TimeUnit.SECONDS)
         .writeTimeout(30, TimeUnit.SECONDS)

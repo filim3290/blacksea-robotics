@@ -316,7 +316,7 @@ class BlackseaRepository(
         get() = auth.currentUser
 
     private val accountDeleteHttpClient: OkHttpClient by lazy {
-        OkHttpClient.Builder()
+        com.example.util.SharedHttpClient.base.newBuilder()
             .connectTimeout(3, TimeUnit.SECONDS)
             .readTimeout(6, TimeUnit.SECONDS)
             .writeTimeout(6, TimeUnit.SECONDS)
@@ -4023,7 +4023,7 @@ class BlackseaRepository(
         try {
             withContext(Dispatchers.IO) {
                 val req = Request.Builder()
-                    .url("https://us-central1-gen-lang-client-0922417463.cloudfunctions.net/sendManagedNotification")
+                    .url(com.example.notifications.FcmPushClient.getManagedEndpointUrl())
                     .post(jsonPayload.toRequestBody("application/json; charset=utf-8".toMediaType()))
                     .header("Authorization", "Bearer $idToken")
                     .build()
@@ -4038,7 +4038,7 @@ class BlackseaRepository(
             logDebugWarn("Repository", "sendManagedNotification unreachable", e)
             return ManagedPushResult(
                 ok = false,
-                errorMessage = "Bildirim sunucusuna ulaşılamadı. İnternet bağlantınızı ve Cloud Functions kurulumunu kontrol edin."
+                errorMessage = "Bildirim sunucusuna ulaşılamadı. İnternet bağlantınızı kontrol edip tekrar deneyin."
             )
         }
 
@@ -4351,12 +4351,14 @@ class BlackseaRepository(
         )
         try {
             docRef.set(payload).await()
+            com.example.notifications.FcmPushClient.dispatchNotificationAsync(auth.currentUser, docRef.id)
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
             try {
                 delay(300L)
                 docRef.set(payload).await()
+                com.example.notifications.FcmPushClient.dispatchNotificationAsync(auth.currentUser, docRef.id)
             } catch (ce: CancellationException) {
                 throw ce
             } catch (retryErr: Exception) {

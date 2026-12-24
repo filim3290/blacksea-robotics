@@ -375,7 +375,7 @@ class AppUpdateManager(private val context: Context) {
         prefs.edit().putInt("last_installed_version", versionCode).apply()
     }
 
-    private val httpClient = OkHttpClient.Builder()
+    private val httpClient = com.example.util.SharedHttpClient.base.newBuilder()
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
         .followRedirects(true)

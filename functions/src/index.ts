@@ -275,7 +275,10 @@ async function dispatchNotificationRecord(
   const teamId = (notif.teamId || PLATFORM_MAIN_TEAM_ID).trim() || PLATFORM_MAIN_TEAM_ID;
 
   let groups: GroupedTokenEntry[] = [];
-  if (type === "update" || (type === "system" && notif.recipientUserId === "all")) {
+  if (
+    type === "update" ||
+    ((teamId === "platform" || type === "system") && (notif.recipientUserId || "all").trim() === "all")
+  ) {
     groups = await collectAllBroadcastTokenGroups(type);
   } else {
     const recipient = (notif.recipientUserId || "all").trim();

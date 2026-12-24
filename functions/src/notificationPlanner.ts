@@ -198,10 +198,23 @@ export function resolveTeamNotificationRecipients(
       type === "member_rejected" ||
       type === "support" ||
       type === "support_reply";
+    const allowNonMemberRecipient =
+      type === "team_invite_received" ||
+      type === "team_invite" ||
+      type === "team_application_approved" ||
+      type === "team_application_rejected" ||
+      type === "team_suspended" ||
+      type === "team_under_review" ||
+      type === "team_resumed" ||
+      type === "support" ||
+      type === "support_reply";
+    if (allowNonMemberRecipient) {
+      return [recipient];
+    }
     const isKnownMember = sameTeamMembers.some(
       (m) => m.userId === recipient && (allowPendingSelfDecision || isActiveStatus(m.status))
     );
-    if (isKnownMember || (allowPendingSelfDecision && (type === "support" || type === "support_reply"))) {
+    if (isKnownMember) {
       return [recipient];
     }
     return activeMembers.some((m) => m.userId === recipient) ? [recipient] : [];

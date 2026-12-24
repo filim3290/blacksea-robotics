@@ -1096,4 +1096,30 @@ class NotificationAndStabilityTest {
         val serverOnlyNotif = TeamNotification(id = "n_srv", message = "", body = "Sunucu mesajı")
         assertEquals("Sunucu mesajı", serverOnlyNotif.effectiveBody())
     }
+
+    @Test
+    fun `FcmPushClient accepts only HTTPS worker URLs and strips trailing slashes`() {
+        assertEquals(
+            "https://blacksea-fcm-worker.example.workers.dev",
+            com.example.notifications.FcmPushClient.normalizeWorkerBaseUrl(
+                "  https://blacksea-fcm-worker.example.workers.dev/  "
+            )
+        )
+        assertEquals(
+            "",
+            com.example.notifications.FcmPushClient.normalizeWorkerBaseUrl(
+                "http://insecure.workers.dev"
+            )
+        )
+        assertEquals(
+            "https://blacksea-fcm-worker.example.workers.dev/send-managed-notification",
+            com.example.notifications.FcmPushClient.resolveManagedEndpointUrl(
+                "https://blacksea-fcm-worker.example.workers.dev/"
+            )
+        )
+        assertEquals(
+            com.example.notifications.FcmPushClient.CLOUD_FUNCTIONS_MANAGED_URL,
+            com.example.notifications.FcmPushClient.resolveManagedEndpointUrl("")
+        )
+    }
 }

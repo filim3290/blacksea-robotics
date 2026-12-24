@@ -24,6 +24,19 @@ android {
         (System.getenv("BSR_DISTRIBUTION")?.equals("standalone", ignoreCase = true) == true)
     buildConfigField("Boolean", "IS_STANDALONE_DISTRIBUTION", isStandaloneDistribution.toString())
 
+    val rawWorkerUrlFromEnv = System.getenv("FCM_WORKER_URL")?.trim()
+    val rawWorkerUrlFromDotEnv = rootProject.file(".env").takeIf { it.isFile && it.canRead() }
+      ?.useLines { lines ->
+        lines.firstOrNull { it.trimStart().startsWith("FCM_WORKER_URL=") }
+          ?.substringAfter("=")
+          ?.trim()
+      }
+    val fcmWorkerUrl = (rawWorkerUrlFromEnv?.takeIf { it.isNotBlank() } ?: rawWorkerUrlFromDotEnv.orEmpty())
+      .trim('"', '\'', ' ')
+      .replace("\\", "\\\\")
+      .replace("\"", "\\\"")
+    buildConfigField("String", "FCM_WORKER_URL", "\"$fcmWorkerUrl\"")
+
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
 
@@ -110,6 +123,7 @@ secrets {
   propertiesFileName = ".env"
   defaultPropertiesFileName = ".env.example"
   ignoreList.add("FIREBASE_APPCHECK_DEBUG_TOKEN")
+  ignoreList.add("FCM_WORKER_URL")
   ignoreList.add("sdk.dir")
 }
 

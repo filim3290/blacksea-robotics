@@ -1,0 +1,9 @@
+name = "blacksea-fcm-worker"
+main = "worker.js"
+compatibility_date = "2024-12-01"
+
+[vars]
+FIREBASE_PROJECT_ID = "gen-lang-client-0922417463"
+FIRESTORE_DATABASE_ID = "ai-studio-android-blacksea-27125b24-558f-4010-a33d-dc3c32b154ad"
+PLATFORM_FOUNDER_EMAIL = "filim3290@gmail.com"
+AUTHORIZED_TEACHER_EMAIL = "mehmetilkerbas@gmail.com"
