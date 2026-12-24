@@ -308,10 +308,14 @@ class GamificationRepository(val baseRepo: BlackseaRepository) {
             logDebugWarn("GamificationRepo", "Worker /award-xp failed", serverRes.exceptionOrNull())
         }
 
-        // 2. Rules-verified manager/admin fallback (regular users cannot self-grant XP in firestore.rules)
-        if (!canWriteAsManager) {
+        // 2. Direct Firestore write verified by Firestore Security Rules:
+        //    - Managers/admins may write verified team awards.
+        //    - Active members may record their own task_completed XP (rules verify status == 'done',
+        //      assignee/creator match, deterministic txId, and exact app_config/xp_rules amount).
+        val isSelfTaskCompletion = sourceType == XpSourceType.TASK_COMPLETED && cleanTarget == uid
+        if (!canWriteAsManager && !isSelfTaskCompletion) {
             return Result.failure(
-                IllegalStateException("XP doğrulama sunucusu yapılandırılmadığı için puan yalnızca yönetici onayıyla veya sunucu bağlantısıyla işlenebilir.")
+                IllegalStateException("Bu XP türü yalnızca yönetici onayıyla işlenebilir.")
             )
         }
         val amount = config.xpForSource(sourceType)
@@ -395,7 +399,8 @@ class GamificationRepository(val baseRepo: BlackseaRepository) {
             )
             if (serverRes.isSuccess) return serverRes
         }
-        if (!canWriteAsManager) {
+        val isSelfTaskReversal = originalSourceType == XpSourceType.TASK_COMPLETED && targetUserId == uid
+        if (!canWriteAsManager && !isSelfTaskReversal) {
             return Result.success(XpAwardResult(awardedXp = 0, duplicate = false, viaServer = false))
         }
         val origId = buildXpTransactionId(originalSourceType, cleanTeamId, sourceId, targetUserId)
@@ -417,7 +422,7 @@ class GamificationRepository(val baseRepo: BlackseaRepository) {
                     "teamId" to cleanTeamId,
                     "amount" to -origAmount,
                     "sourceType" to XpSourceType.REVERSAL,
-                    "sourceId" to origId.take(128),
+                    "sourceId" to origId.take(240),
                     "reason" to reason.trim().ifBlank { "Görev geri alındı / iptal edildi" }.take(240),
                     "actorId" to uid,
                     "actorName" to actorName.trim().ifBlank { "Yönetici" }.take(120),

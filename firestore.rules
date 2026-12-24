@@ -1265,15 +1265,21 @@ service cloud.firestore {
       allow delete: if isOwner(userId) || isPlatformAdmin();
     }
 
-    // --- XP İŞLEM DEFTERİ (IMMUTABLE, DETERMINISTIC ID, NO SELF-XP FORGERY) ---
+    // --- XP İŞLEM DEFTERİ (IMMUTABLE, DETERMINISTIC ID, FIRESTORE-VERIFIED SELF TASK XP) ---
     match /xpTransactions/{txId} {
-      allow read: if isAuthenticated() && (
+      allow get: if isAuthenticated() && (
+        resource == null ||
+        resource.data.userId == request.auth.uid ||
+        isActiveTeamMember(resource.data.teamId) ||
+        isPlatformAdmin()
+      );
+      allow list: if isAuthenticated() && (
         resource.data.userId == request.auth.uid ||
         isActiveTeamMember(resource.data.teamId) ||
         isPlatformAdmin()
       );
       allow create: if isAuthenticated() &&
-        isValidId(txId) &&
+        txId is string && txId.size() > 0 && txId.size() <= 240 && txId.matches('^[a-zA-Z0-9_\\-]+$') &&
         !exists(/databases/$(database)/documents/xpTransactions/$(txId)) &&
         request.resource.data.keys().hasAll([
           'userId', 'teamId', 'amount', 'sourceType', 'sourceId', 'reason', 'actorId', 'createdAt'
@@ -1290,13 +1296,39 @@ service cloud.firestore {
           'kb_approved', 'competition_participation', 'event_participation',
           'reversal', 'admin_adjustment'
         ] &&
-        isStrLen(request.resource.data.sourceId, 1, 128) &&
+        isStrLen(request.resource.data.sourceId, 1, 240) &&
         isStrLen(request.resource.data.reason, 2, 240) &&
         isOptTs(request.resource.data, 'createdAt') &&
         (isPlatformAdmin() ||
          (isTeamManager(request.resource.data.teamId) &&
           teamIsApproved(request.resource.data.teamId) &&
-          request.resource.data.sourceType != 'admin_adjustment'));
+          request.resource.data.sourceType != 'admin_adjustment') ||
+         (request.resource.data.sourceType == 'task_completed' &&
+          request.resource.data.userId == request.auth.uid &&
+          isActiveTeamMember(request.resource.data.teamId) &&
+          teamIsApproved(request.resource.data.teamId) &&
+          txId == ('task_completed_' + request.resource.data.teamId + '_' + request.resource.data.sourceId + '_' + request.auth.uid) &&
+          request.resource.data.amount == (
+            exists(/databases/$(database)/documents/app_config/xp_rules)
+              ? get(/databases/$(database)/documents/app_config/xp_rules).data.get('taskCompleted', 20)
+              : 20
+          ) &&
+          exists(/databases/$(database)/documents/teams/$(request.resource.data.teamId)/tasks/$(request.resource.data.sourceId)) &&
+          get(/databases/$(database)/documents/teams/$(request.resource.data.teamId)/tasks/$(request.resource.data.sourceId)).data.get('status', '') == 'done' &&
+          (request.auth.uid in get(/databases/$(database)/documents/teams/$(request.resource.data.teamId)/tasks/$(request.resource.data.sourceId)).data.get('assigneeIds', []) ||
+           get(/databases/$(database)/documents/teams/$(request.resource.data.teamId)/tasks/$(request.resource.data.sourceId)).data.get('assignedToId', '') == request.auth.uid ||
+           get(/databases/$(database)/documents/teams/$(request.resource.data.teamId)/tasks/$(request.resource.data.sourceId)).data.get('createdById', '') == request.auth.uid)) ||
+         (request.resource.data.sourceType == 'reversal' &&
+          request.resource.data.userId == request.auth.uid &&
+          isActiveTeamMember(request.resource.data.teamId) &&
+          txId == ('rev_' + request.resource.data.sourceId) &&
+          exists(/databases/$(database)/documents/xpTransactions/$(request.resource.data.sourceId)) &&
+          get(/databases/$(database)/documents/xpTransactions/$(request.resource.data.sourceId)).data.userId == request.auth.uid &&
+          get(/databases/$(database)/documents/xpTransactions/$(request.resource.data.sourceId)).data.teamId == request.resource.data.teamId &&
+          get(/databases/$(database)/documents/xpTransactions/$(request.resource.data.sourceId)).data.sourceType == 'task_completed' &&
+          request.resource.data.amount == -get(/databases/$(database)/documents/xpTransactions/$(request.resource.data.sourceId)).data.amount &&
+          exists(/databases/$(database)/documents/teams/$(request.resource.data.teamId)/tasks/$(get(/databases/$(database)/documents/xpTransactions/$(request.resource.data.sourceId)).data.sourceId)) &&
+          get(/databases/$(database)/documents/teams/$(request.resource.data.teamId)/tasks/$(get(/databases/$(database)/documents/xpTransactions/$(request.resource.data.sourceId)).data.sourceId)).data.get('status', '') != 'done'));
       allow update: if false;
       allow delete: if false;
     }

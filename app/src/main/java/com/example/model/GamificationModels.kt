@@ -155,16 +155,16 @@ fun buildXpTransactionId(
     sourceId: String,
     userId: String
 ): String {
-    fun clean(raw: String) = raw.trim().replace(Regex("[^a-zA-Z0-9_\\-]"), "_").take(40)
+    fun clean(raw: String) = raw.trim().replace(Regex("[^a-zA-Z0-9_\\-]"), "_").take(56)
     val st = clean(sourceType.lowercase())
     val tm = clean(teamId.ifBlank { PLATFORM_MAIN_TEAM_ID })
     val src = clean(sourceId)
     val uid = clean(userId)
-    return "${st}_${tm}_${src}_${uid}".take(120)
+    return "${st}_${tm}_${src}_${uid}"
 }
 
 fun buildXpReversalId(originalTxId: String): String {
-    val clean = originalTxId.trim().replace(Regex("[^a-zA-Z0-9_\\-]"), "_").take(110)
+    val clean = originalTxId.trim().replace(Regex("[^a-zA-Z0-9_\\-]"), "_").take(235)
     return "rev_$clean"
 }
 
