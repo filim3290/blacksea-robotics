@@ -5,6 +5,7 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
+import com.example.BuildConfig
 import com.example.accounts.MultiAccountManager
 import com.example.data.BlackseaRepository
 import com.example.data.UserProfileLoadState
@@ -49,6 +50,7 @@ object RealtimeNotificationService {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var mainJob: Job? = null
     private val networkObserverRegistered = AtomicBoolean(false)
+    private val lastNetworkTokenSyncMs = java.util.concurrent.atomic.AtomicLong(0L)
 
     private val _isRunning = MutableStateFlow(false)
     val isRunning: StateFlow<Boolean> = _isRunning.asStateFlow()
@@ -103,6 +105,21 @@ object RealtimeNotificationService {
                 override fun onAvailable(network: Network) {
                     if (MultiAccountManager.getSignedInAccountsWithUsers(appCtx).isNotEmpty()) {
                         startIfEnabled(appCtx)
+                        val nowMs = System.currentTimeMillis()
+                        val prevMs = lastNetworkTokenSyncMs.get()
+                        if (nowMs - prevMs >= 30_000L && lastNetworkTokenSyncMs.compareAndSet(prevMs, nowMs)) {
+                            scope.launch {
+                                try {
+                                    MultiAccountManager.syncFcmTokenForAllAccounts(
+                                        context = appCtx,
+                                        appVersionName = BuildConfig.VERSION_NAME,
+                                        appVersionCode = BuildConfig.VERSION_CODE
+                                    )
+                                } catch (e: Exception) {
+                                    logDebugWarn(TAG, "Reconnect FCM token sync skipped", e)
+                                }
+                            }
+                        }
                     }
                     BackgroundNotificationWorker.triggerImmediateSync(appCtx)
                 }

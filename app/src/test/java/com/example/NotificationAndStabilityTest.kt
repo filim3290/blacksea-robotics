@@ -1121,5 +1121,14 @@ class NotificationAndStabilityTest {
             com.example.notifications.FcmPushClient.CLOUD_FUNCTIONS_MANAGED_URL,
             com.example.notifications.FcmPushClient.resolveManagedEndpointUrl("")
         )
+        assertTrue(
+            com.example.notifications.FcmPushClient.DEFAULT_WORKER_URL.startsWith("https://")
+        )
+        assertTrue(
+            com.example.notifications.FcmPushClient.getWorkerBaseUrl().startsWith("https://")
+        )
+        assertTrue(
+            com.example.notifications.FcmPushClient.getManagedEndpointUrl().endsWith("/send-managed-notification")
+        )
     }
 }
