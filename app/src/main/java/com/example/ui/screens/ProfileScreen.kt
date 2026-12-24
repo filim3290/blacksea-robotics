@@ -81,19 +81,34 @@ import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
 import com.example.R
 import com.example.data.BlackseaRepository
+import com.example.data.GamificationRepository
 import com.example.data.RecentLoginRequiredException
+import com.example.data.WorkspaceRepository
+import com.example.model.DefaultAchievements
 import com.example.model.LegalDocumentType
 import com.example.model.PLATFORM_MAIN_TEAM_ID
 import com.example.model.TeamInfo
 import com.example.model.TeamMembership
+import com.example.model.TeamTaskStatus
 import com.example.model.TeamType
+import com.example.model.UserGrowthStats
 import com.example.model.UserProfile
+import com.example.model.XpRuleConfig
+import com.example.model.buildUserProjectPortfolio
+import com.example.model.computeLevelInfo
+import com.example.model.evaluateEarnedAchievementIds
 import com.example.ui.components.AppUpdatesCard
+import com.example.ui.components.BadgesShowcaseCard
 import com.example.ui.components.BlockedUsersDialog
+import com.example.ui.components.DigitalCardExtrasSection
+import com.example.ui.components.EditDigitalProfileDialog
 import com.example.ui.components.EditProfileDialog
 import com.example.ui.components.LegalDocumentReaderDialog
+import com.example.ui.components.PersonalGrowthStatsCard
 import com.example.ui.components.PrivacyPolicyDialog
 import com.example.ui.components.AvatarPickerDialog
+import com.example.ui.components.ProjectPortfolioCard
+import com.example.ui.components.RecentXpActivityCard
 import com.example.ui.components.TeamBadge
 import com.example.ui.components.TeamLogoBadge
 import com.example.ui.components.TermsOfUseDialog
@@ -120,10 +135,13 @@ fun ProfileScreen(
     activeTeam: TeamInfo? = TeamInfo.mainBlackseaTeam(),
     activeMembership: TeamMembership? = null,
     repository: BlackseaRepository? = null,
+    workspaceRepo: WorkspaceRepository? = null,
     updateManager: com.example.update.AppUpdateManager? = null,
     onShowUpdateDialog: (com.example.update.AppReleaseInfo) -> Unit = {},
     onNavigateToAdmin: () -> Unit = {},
     onNavigateToMembership: (() -> Unit)? = null,
+    onOpenProjects: () -> Unit = {},
+    onOpenLeaderboard: () -> Unit = {},
     onSwitchTeam: () -> Unit = {},
     accountCount: Int = 1,
     inactiveUnreadCount: Int = 0,
@@ -141,6 +159,7 @@ fun ProfileScreen(
     val credentialManager = remember { CredentialManager.create(context) }
 
     var showEditDialog by remember { mutableStateOf(false) }
+    var showEditDigitalProfileDialog by remember { mutableStateOf(false) }
     var showSignOutConfirmation by remember { mutableStateOf(false) }
     var showLeaveTeamStep1 by remember { mutableStateOf(false) }
     var showLeaveTeamStep2 by remember { mutableStateOf(false) }
@@ -164,6 +183,54 @@ fun ProfileScreen(
         }
     }.collectAsState(initial = emptyList())
 
+    val gamificationRepo = remember(repository) {
+        repository?.let { GamificationRepository(it) }
+    }
+    val currentUid = currentUserProfile?.userId?.ifBlank { currentUserProfile.id }.orEmpty()
+    val activeTeamId = activeTeam?.id?.ifBlank { PLATFORM_MAIN_TEAM_ID } ?: PLATFORM_MAIN_TEAM_ID
+
+    val digitalProfile by remember(gamificationRepo, currentUid) {
+        if (gamificationRepo != null && currentUid.isNotBlank()) {
+            gamificationRepo.observeDigitalProfile(currentUid)
+        } else {
+            flowOf(null)
+        }
+    }.collectAsState(initial = null)
+    val xpConfig by remember(gamificationRepo) {
+        gamificationRepo?.observeXpRuleConfig() ?: flowOf(XpRuleConfig())
+    }.collectAsState(initial = XpRuleConfig())
+    val userXpTx by remember(gamificationRepo, currentUid) {
+        if (gamificationRepo != null && currentUid.isNotBlank()) {
+            gamificationRepo.observeUserXpTransactions(currentUid, 120L)
+        } else {
+            flowOf(emptyList())
+        }
+    }.collectAsState(initial = emptyList())
+    val achievementCatalog by remember(gamificationRepo) {
+        gamificationRepo?.observeAchievementCatalog() ?: flowOf(DefaultAchievements.ALL)
+    }.collectAsState(initial = DefaultAchievements.ALL)
+    val userAchievements by remember(gamificationRepo, currentUid) {
+        if (gamificationRepo != null && currentUid.isNotBlank()) {
+            gamificationRepo.observeUserAchievements(currentUid)
+        } else {
+            flowOf(emptyList())
+        }
+    }.collectAsState(initial = emptyList())
+    val teamProjects by remember(workspaceRepo, activeTeam?.id) {
+        if (workspaceRepo != null && activeTeam != null) {
+            workspaceRepo.observeRobotProjects(activeTeamId)
+        } else {
+            flowOf(emptyList())
+        }
+    }.collectAsState(initial = emptyList())
+    val teamTasks by remember(repository, activeTeam?.id) {
+        if (repository != null && activeTeam != null) {
+            repository.observeTeamTasks(activeTeamId)
+        } else {
+            flowOf(emptyList())
+        }
+    }.collectAsState(initial = emptyList())
+
     val isAdmin = activeMembership?.isManagerInTeam() == true || currentUserProfile?.isPlatformManagerAccount() == true
     val activeSubTeam = activeMembership?.subTeam?.ifBlank { currentUserProfile?.team }
         ?: (currentUserProfile?.team ?: TeamType.GENERAL.displayName)
@@ -172,7 +239,46 @@ fun ProfileScreen(
     val teamAccent = parseTeamColor(activeTeam?.accentColorHex.orEmpty(), ext.accentBlue)
     val canLeaveCurrentTeam = repository != null && activeTeam != null && activeMembership != null
     val blockedUserIds = currentUserProfile?.blockedUserIds.orEmpty()
-    val currentUid = currentUserProfile?.userId?.ifBlank { currentUserProfile.id }.orEmpty()
+
+    val portfolioItems = remember(currentUid, teamProjects, teamTasks) {
+        buildUserProjectPortfolio(currentUid, teamProjects, teamTasks)
+    }
+    val totalXp = remember(userXpTx) { userXpTx.sumOf { it.amount }.coerceAtLeast(0) }
+    val teamXp = remember(userXpTx, activeTeamId) {
+        userXpTx.filter { it.teamId == activeTeamId }.sumOf { it.amount }.coerceAtLeast(0)
+    }
+    val levelInfo = remember(totalXp, xpConfig) { computeLevelInfo(totalXp, xpConfig) }
+    val growthStats = remember(totalXp, teamXp, teamTasks, teamProjects, currentUid, digitalProfile, userXpTx) {
+        val completedTaskCount = teamTasks.count {
+            currentUid in it.effectiveAssigneeIds() && TeamTaskStatus.normalize(it.status) == TeamTaskStatus.DONE
+        }
+        val joinedProjCount = portfolioItems.size
+        val ledProjCount = teamProjects.count { it.leadUserId == currentUid }
+        val eventXpCount = userXpTx.count { it.sourceType == "event_participation" && it.amount > 0 }
+        val compXpCount = userXpTx.count { it.sourceType == "competition_participation" && it.amount > 0 }
+        val kbXpCount = userXpTx.count { it.sourceType == "kb_approved" && it.amount > 0 }
+        UserGrowthStats(
+            totalXp = totalXp,
+            teamXp = teamXp,
+            completedTasks = completedTaskCount,
+            joinedProjects = joinedProjCount,
+            ledProjects = ledProjCount,
+            completedTrainings = digitalProfile?.completedTrainingsCount ?: 0,
+            approvedKbContents = kbXpCount,
+            eventsParticipated = eventXpCount,
+            competitionsParticipated = compXpCount
+        )
+    }
+    val earnedBadgeIds = remember(userAchievements, growthStats) {
+        evaluateEarnedAchievementIds(
+            stats = growthStats,
+            existingIds = userAchievements.map { it.achievementId }.toSet()
+        )
+    }
+    val joinDateMs = digitalProfile?.joinedAt?.toDate()?.time
+        ?: activeMembership?.createdAt?.toDate()?.time
+        ?: currentUserProfile?.createdAt?.toDate()?.time
+        ?: 0L
 
     Column(
         modifier = modifier
@@ -286,8 +392,16 @@ fun ProfileScreen(
                     UserRolesRow(roles = listOf("Platform Yöneticisi"))
                 }
 
+                Spacer(modifier = Modifier.height(14.dp))
+                DigitalCardExtrasSection(
+                    levelInfo = levelInfo,
+                    digitalProfile = digitalProfile,
+                    joinDateMs = joinDateMs,
+                    onEditDigitalProfile = { showEditDigitalProfileDialog = true }
+                )
+
                 if (repository != null && currentUserProfile != null) {
-                    Spacer(modifier = Modifier.height(14.dp))
+                    Spacer(modifier = Modifier.height(8.dp))
                     OutlinedButton(
                         onClick = { showEditDialog = true },
                         modifier = Modifier
@@ -335,6 +449,25 @@ fun ProfileScreen(
                     }
                 }
             }
+        }
+
+        if (repository != null && currentUid.isNotBlank()) {
+            PersonalGrowthStatsCard(
+                stats = growthStats,
+                earnedBadgesCount = earnedBadgeIds.size,
+                onOpenLeaderboard = onOpenLeaderboard
+            )
+            BadgesShowcaseCard(
+                catalog = achievementCatalog,
+                earnedIds = earnedBadgeIds
+            )
+            if (activeTeam != null) {
+                ProjectPortfolioCard(
+                    items = portfolioItems,
+                    onOpenProjects = onOpenProjects
+                )
+            }
+            RecentXpActivityCard(transactions = userXpTx)
         }
 
         if (onOpenNotifications != null) {
@@ -895,6 +1028,37 @@ fun ProfileScreen(
         )
 
         Spacer(modifier = Modifier.height(16.dp).navigationBarsPadding())
+    }
+
+    if (showEditDigitalProfileDialog && gamificationRepo != null && currentUserProfile != null) {
+        EditDigitalProfileDialog(
+            initialProfile = digitalProfile,
+            onDismiss = { showEditDigitalProfileDialog = false },
+            onSave = { bio, tags, showBio, showExpertise, showProjects, showBadges, showStats, showActivities ->
+                showEditDigitalProfileDialog = false
+                scope.launch {
+                    val res = gamificationRepo.upsertDigitalProfile(
+                        userId = currentUid,
+                        displayName = currentUserProfile.getFullName(),
+                        username = currentUserProfile.username,
+                        photoUrl = currentUserProfile.photoUrl,
+                        bio = bio,
+                        expertiseTags = tags,
+                        showBio = showBio,
+                        showExpertise = showExpertise,
+                        showProjects = showProjects,
+                        showBadges = showBadges,
+                        showStats = showStats,
+                        showActivities = showActivities
+                    )
+                    if (res.isSuccess) {
+                        Toast.makeText(context, "Dijital üye kartın güncellendi.", Toast.LENGTH_SHORT).show()
+                    } else {
+                        Toast.makeText(context, sanitizeUserErrorMessage(res.exceptionOrNull()), Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+        )
     }
 
     if (showBlockedUsersDialog && repository != null) {

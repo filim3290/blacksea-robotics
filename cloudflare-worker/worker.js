@@ -1424,13 +1424,186 @@ export default {
       });
     }
 
+    // ---------------------------------------------------------------------
+    // 3. Server-verified XP Award (deterministic dedupe + xp_rules config)
+    // ---------------------------------------------------------------------
+    if (url.pathname === "/award-xp") {
+      const targetUserId = typeof bodyObj?.targetUserId === "string" ? bodyObj.targetUserId.trim() : "";
+      const teamId = typeof bodyObj?.teamId === "string" ? bodyObj.teamId.trim() : "";
+      const sourceType = typeof bodyObj?.sourceType === "string" ? bodyObj.sourceType.trim().toLowerCase() : "";
+      const sourceId = typeof bodyObj?.sourceId === "string" ? bodyObj.sourceId.trim() : "";
+      const reason = typeof bodyObj?.reason === "string" ? bodyObj.reason.trim().slice(0, 240) : "";
+
+      if (!/^[a-zA-Z0-9_\-]{1,128}$/.test(targetUserId) || !/^[a-zA-Z0-9_\-]{1,128}$/.test(teamId)) {
+        return jsonResp(400, { ok: false, error: "invalid_target_or_team" });
+      }
+      if (!/^[a-zA-Z0-9_\-]{1,128}$/.test(sourceId)) {
+        return jsonResp(400, { ok: false, error: "invalid_source_id" });
+      }
+      if (!ALLOWED_XP_SOURCE_TYPES.has(sourceType)) {
+        return jsonResp(400, { ok: false, error: "invalid_xp_source_type" });
+      }
+
+      const { context: callerCtx, senderName } = await loadCallerRoleContext(cfg, accessToken, callerJwt, targetUserId);
+      const isAuthorizedManager = callerCtx.isPlatformAdmin || callerCtx.managedTeamIds.includes(teamId);
+      const isSelfTaskCompletion = sourceType === "task_completed" && targetUserId === callerCtx.uid;
+
+      if (!isAuthorizedManager && !isSelfTaskCompletion) {
+        return jsonResp(403, { ok: false, error: "forbidden_xp_award" });
+      }
+
+      // Verify the actual backing Firestore document exists and matches status before granting XP
+      if (sourceType === "task_completed") {
+        const taskDoc = await fsGetDoc(cfg, accessToken, `teams/${teamId}/tasks/${sourceId}`).catch(() => null);
+        if (!taskDoc) {
+          return jsonResp(404, { ok: false, error: "task_not_found" });
+        }
+        const st = String(taskDoc.data?.status || "").trim().toLowerCase();
+        if (st !== "done") {
+          return jsonResp(409, { ok: false, error: "task_not_completed" });
+        }
+        const assignees = Array.isArray(taskDoc.data?.assigneeIds) ? taskDoc.data.assigneeIds.map(String) : [];
+        const single = String(taskDoc.data?.assignedToId || "");
+        const isAssigned = assignees.includes(targetUserId) || single === targetUserId || taskDoc.data?.createdById === targetUserId;
+        if (!isAuthorizedManager && !isAssigned) {
+          return jsonResp(403, { ok: false, error: "not_task_assignee" });
+        }
+      }
+
+      const rulesDoc = await fsGetDoc(cfg, accessToken, "app_config/xp_rules").catch(() => null);
+      const amount = resolveXpAmountForSource(sourceType, rulesDoc?.data || null);
+      if (amount <= 0) {
+        return jsonResp(200, { ok: true, awardedXp: 0, duplicate: false, unlockedBadges: [] });
+      }
+
+      const txId = buildXpTxId(sourceType, teamId, sourceId, targetUserId);
+      const created = await fsCreateDoc(cfg, accessToken, "xpTransactions", txId, {
+        userId: targetUserId,
+        teamId,
+        amount,
+        sourceType,
+        sourceId,
+        reason: reason || sourceType,
+        actorId: callerCtx.uid,
+        actorName: senderName,
+        reversed: false,
+        createdAt: new Date()
+      });
+
+      if (created.conflict) {
+        return jsonResp(200, { ok: true, awardedXp: 0, duplicate: true, unlockedBadges: [], message: "XP zaten tanımlandı." });
+      }
+
+      return jsonResp(200, {
+        ok: true,
+        txId,
+        awardedXp: amount,
+        duplicate: false,
+        unlockedBadges: [],
+        message: `+${amount} XP eklendi!`
+      });
+    }
+
+    // ---------------------------------------------------------------------
+    // 4. Server-verified XP Reversal (immutable ledger reversal entry)
+    // ---------------------------------------------------------------------
+    if (url.pathname === "/revoke-xp") {
+      const targetUserId = typeof bodyObj?.targetUserId === "string" ? bodyObj.targetUserId.trim() : "";
+      const teamId = typeof bodyObj?.teamId === "string" ? bodyObj.teamId.trim() : "";
+      const sourceType = typeof bodyObj?.sourceType === "string" ? bodyObj.sourceType.trim().toLowerCase() : "";
+      const sourceId = typeof bodyObj?.sourceId === "string" ? bodyObj.sourceId.trim() : "";
+      const reason = typeof bodyObj?.reason === "string" ? bodyObj.reason.trim().slice(0, 240) : "Görev geri alındı / iptal edildi";
+
+      if (!/^[a-zA-Z0-9_\-]{1,128}$/.test(targetUserId) || !/^[a-zA-Z0-9_\-]{1,128}$/.test(teamId) || !/^[a-zA-Z0-9_\-]{1,128}$/.test(sourceId)) {
+        return jsonResp(400, { ok: false, error: "invalid_revoke_payload" });
+      }
+      if (!ALLOWED_XP_SOURCE_TYPES.has(sourceType)) {
+        return jsonResp(400, { ok: false, error: "invalid_xp_source_type" });
+      }
+
+      const { context: callerCtx, senderName } = await loadCallerRoleContext(cfg, accessToken, callerJwt, targetUserId);
+      const isAuthorizedManager = callerCtx.isPlatformAdmin || callerCtx.managedTeamIds.includes(teamId);
+      if (!isAuthorizedManager && !(sourceType === "task_completed" && targetUserId === callerCtx.uid)) {
+        return jsonResp(403, { ok: false, error: "forbidden_xp_revoke" });
+      }
+
+      const origTxId = buildXpTxId(sourceType, teamId, sourceId, targetUserId);
+      const origDoc = await fsGetDoc(cfg, accessToken, `xpTransactions/${origTxId}`).catch(() => null);
+      if (!origDoc) {
+        return jsonResp(200, { ok: true, awardedXp: 0, duplicate: true });
+      }
+      const origAmount = Number(origDoc.data?.amount || 0);
+      if (origAmount <= 0) {
+        return jsonResp(200, { ok: true, awardedXp: 0, duplicate: true });
+      }
+      const revId = `rev_${origTxId}`.slice(0, 120);
+      const created = await fsCreateDoc(cfg, accessToken, "xpTransactions", revId, {
+        userId: targetUserId,
+        teamId,
+        amount: -origAmount,
+        sourceType: "reversal",
+        sourceId: origTxId,
+        reason,
+        actorId: callerCtx.uid,
+        actorName: senderName,
+        reversed: false,
+        createdAt: new Date()
+      });
+      if (created.conflict) {
+        return jsonResp(200, { ok: true, awardedXp: 0, duplicate: true });
+      }
+      return jsonResp(200, { ok: true, txId: revId, awardedXp: -origAmount, duplicate: false });
+    }
+
     return jsonResp(404, { ok: false, error: "not_found" });
   }
 };
 
+const DEFAULT_XP_RULES = {
+  taskCompleted: 20,
+  projectContribution: 50,
+  trainingCompleted: 15,
+  kbContentApproved: 25,
+  competitionParticipation: 100,
+  eventParticipation: 20
+};
+
+const ALLOWED_XP_SOURCE_TYPES = new Set([
+  "task_completed",
+  "project_contribution",
+  "training_completed",
+  "kb_approved",
+  "competition_participation",
+  "event_participation"
+]);
+
+function resolveXpAmountForSource(sourceType, rulesData) {
+  const cfg = rulesData || DEFAULT_XP_RULES;
+  const pick = (key, defVal) => {
+    const num = Number(cfg[key]);
+    return Number.isFinite(num) && num >= 0 ? Math.min(250, Math.round(num)) : defVal;
+  };
+  switch (String(sourceType || "").trim().toLowerCase()) {
+    case "task_completed": return pick("taskCompleted", DEFAULT_XP_RULES.taskCompleted);
+    case "project_contribution": return pick("projectContribution", DEFAULT_XP_RULES.projectContribution);
+    case "training_completed": return pick("trainingCompleted", DEFAULT_XP_RULES.trainingCompleted);
+    case "kb_approved": return pick("kbContentApproved", DEFAULT_XP_RULES.kbContentApproved);
+    case "competition_participation": return pick("competitionParticipation", DEFAULT_XP_RULES.competitionParticipation);
+    case "event_participation": return pick("eventParticipation", DEFAULT_XP_RULES.eventParticipation);
+    default: return 0;
+  }
+}
+
+function buildXpTxId(sourceType, teamId, sourceId, userId) {
+  const clean = (s) => String(s || "").trim().replace(/[^a-zA-Z0-9_\-]/g, "_").slice(0, 40);
+  return `${clean(String(sourceType || "").toLowerCase())}_${clean(teamId || PLATFORM_MAIN_TEAM_ID)}_${clean(sourceId)}_${clean(userId)}`.slice(0, 120);
+}
+
 export {
+  DEFAULT_XP_RULES,
   authorizeManagedNotification,
   buildFcmDataForTargetUids,
+  buildXpTxId,
   evaluateRateLimit,
   extractActiveTokenEntries,
   extractBearerToken,
@@ -1445,6 +1618,7 @@ export {
   resolveAndroidChannelId,
   resolveDefaultDeepLink,
   resolveTeamNotificationRecipients,
+  resolveXpAmountForSource,
   toFirestoreFields,
   toFirestoreValue,
   verifyFirebaseIdToken

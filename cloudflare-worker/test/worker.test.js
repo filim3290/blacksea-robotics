@@ -1,8 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import worker, {
+  DEFAULT_XP_RULES,
   authorizeManagedNotification,
   buildFcmDataForTargetUids,
+  buildXpTxId,
   evaluateRateLimit,
   extractActiveTokenEntries,
   extractBearerToken,
@@ -16,6 +18,7 @@ import worker, {
   resolveAndroidChannelId,
   resolveDefaultDeepLink,
   resolveTeamNotificationRecipients,
+  resolveXpAmountForSource,
   toFirestoreFields,
   verifyFirebaseIdToken
 } from "../worker.js";
@@ -195,4 +198,18 @@ test("rate limit, channel routing, token grouping, and invalid FCM detection wor
   assert.equal(isInvalidFcmHttpError(404, { error: { details: [{ errorCode: "UNREGISTERED" }] } }), true);
   assert.equal(isInvalidFcmHttpError(429, { error: { status: "RESOURCE_EXHAUSTED" } }), false);
   assert.equal(extractBearerToken("Bearer my.jwt.token"), "my.jwt.token");
+});
+
+test("XP helper produces deterministic IDs and resolves configurable XP rules safely", () => {
+  const id1 = buildXpTxId("task_completed", "team_a", "task_9", "user_1");
+  const id2 = buildXpTxId("TASK_COMPLETED", "team_a", "task_9", "user_1");
+  const idOther = buildXpTxId("task_completed", "team_a", "task_10", "user_1");
+  assert.equal(id1, id2);
+  assert.notEqual(id1, idOther);
+
+  assert.equal(resolveXpAmountForSource("task_completed", null), DEFAULT_XP_RULES.taskCompleted);
+  assert.equal(resolveXpAmountForSource("competition_participation", null), 100);
+  assert.equal(resolveXpAmountForSource("task_completed", { taskCompleted: 45 }), 45);
+  assert.equal(resolveXpAmountForSource("task_completed", { taskCompleted: 9999 }), 250);
+  assert.equal(resolveXpAmountForSource("unknown_source", null), 0);
 });

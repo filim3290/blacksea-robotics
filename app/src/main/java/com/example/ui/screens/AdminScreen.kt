@@ -1282,6 +1282,11 @@ fun AdminScreen(
                             }
                         }
                     }
+                    if (isPlatformAdmin) {
+                        item {
+                            com.example.ui.components.XpRulesConfigCard(repository = repository)
+                        }
+                    }
                 }
             }
 

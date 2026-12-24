@@ -31,11 +31,14 @@ data class TaskComment(
 object RobotProjectStatus {
     const val PLANNING = "planning"
     const val IN_PROGRESS = "in_progress"
+    const val IN_REVIEW = "in_review"
     const val TESTING = "testing"
     const val COMPLETED = "completed"
+    const val CANCELLED = "cancelled"
     const val ARCHIVED = "archived"
 
-    val ALL = listOf(PLANNING, IN_PROGRESS, TESTING, COMPLETED, ARCHIVED)
+    val ALL = listOf(PLANNING, IN_PROGRESS, IN_REVIEW, TESTING, COMPLETED, CANCELLED, ARCHIVED)
+    val PRIMARY_SELECTABLE = listOf(PLANNING, IN_PROGRESS, IN_REVIEW, COMPLETED, CANCELLED)
 
     fun normalize(raw: String?): String {
         val clean = raw?.trim()?.lowercase()
@@ -43,11 +46,13 @@ object RobotProjectStatus {
     }
 
     fun displayName(raw: String?): String = when (normalize(raw)) {
-        IN_PROGRESS -> "Geliştiriliyor"
+        IN_PROGRESS -> "Devam Ediyor"
+        IN_REVIEW -> "İncelemede"
         TESTING -> "Test Aşamasında"
         COMPLETED -> "Tamamlandı"
+        CANCELLED -> "İptal Edildi"
         ARCHIVED -> "Arşivlendi"
-        else -> "Planlama"
+        else -> "Planlanıyor"
     }
 }
 
@@ -85,6 +90,7 @@ data class RobotProject(
     val coverImageStoragePath: String = "",
     val season: String = "2026",
     val category: String = "FRC / TEKNOFEST",
+    val priority: String = TeamTaskPriority.NORMAL,
     val leadUserId: String = "",
     val leadUserName: String = "",
     val memberIds: List<String> = emptyList(),
@@ -114,19 +120,34 @@ data class RobotProject(
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
+    fun effectiveMemberIds(): List<String> =
+        (memberIds + leadUserId)
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .distinct()
+
+    fun computeTaskCounts(linkedTasks: List<TeamTask>): Pair<Int, Int> {
+        val relevantTasks = linkedTasks.filter {
+            TeamTaskStatus.normalize(it.status) != TeamTaskStatus.CANCELLED
+        }
+        val taskDone = relevantTasks.count {
+            TeamTaskStatus.normalize(it.status) == TeamTaskStatus.DONE
+        }
+        return taskDone to relevantTasks.size
+    }
+
     fun computeProgressPercent(linkedTasks: List<TeamTask> = emptyList()): Int {
         val milestoneTotal = milestones.size
         val milestoneDone = milestones.count { it.isDone }
-        val relevantTasks = linkedTasks.filter { !TeamTaskStatus.normalize(it.status).equals(TeamTaskStatus.CANCELLED, true) }
-        val taskTotal = relevantTasks.size
-        val taskDone = relevantTasks.count { TeamTaskStatus.normalize(it.status) == TeamTaskStatus.DONE }
+        val (taskDone, taskTotal) = computeTaskCounts(linkedTasks)
 
         val totalUnits = milestoneTotal + taskTotal
         if (totalUnits == 0) {
             return when (RobotProjectStatus.normalize(status)) {
                 RobotProjectStatus.COMPLETED -> 100
-                RobotProjectStatus.TESTING -> 75
+                RobotProjectStatus.IN_REVIEW, RobotProjectStatus.TESTING -> 75
                 RobotProjectStatus.IN_PROGRESS -> 35
+                RobotProjectStatus.CANCELLED -> 0
                 else -> 10
             }
         }

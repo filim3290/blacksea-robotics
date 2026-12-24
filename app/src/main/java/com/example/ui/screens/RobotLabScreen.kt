@@ -38,8 +38,10 @@ import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Code
+import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.PrecisionManufacturing
@@ -53,6 +55,9 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.FloatingActionButton
@@ -67,6 +72,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -103,11 +109,20 @@ import com.example.model.SharedProjectFile
 import com.example.model.TeamInfo
 import com.example.model.TeamMembership
 import com.example.model.TeamTask
+import com.example.model.TeamTaskPriority
+import com.example.model.TeamTaskStatus
+import com.example.model.TeamType
 import com.example.model.UserProfile
 import com.example.ui.components.CodeSnippetViewer
 import com.example.ui.components.FileUploadProgressDialog
 import com.example.ui.components.InAppFileViewerDialog
+import com.example.ui.components.ProjectFilesAndActivitySummaryCard
+import com.example.ui.components.ProjectOverviewHeaderCard
+import com.example.ui.components.ProjectPriorityChip
+import com.example.ui.components.ProjectTasksSectionCard
+import com.example.ui.components.QuickProjectTaskDialog
 import com.example.ui.components.SharedFileCard
+import com.example.ui.components.formatProjectDateMs
 import com.example.ui.components.resolveMediaImageModel
 import com.example.ui.theme.blackseaColors
 import com.example.util.sanitizeUserErrorMessage
@@ -127,6 +142,7 @@ fun RobotLabScreen(
     members: List<TeamMembership>,
     isManager: Boolean,
     onOpenTasksForProject: (String) -> Unit = {},
+    onTaskStatusChanged: (TeamTask, String) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -148,8 +164,10 @@ fun RobotLabScreen(
         RobotProjectDetailView(
             project = selectedProject,
             linkedTasks = remember(tasks, selectedProject.id) { tasks.filter { it.projectId == selectedProject.id } },
+            members = members.filter { it.isActive() },
             workspaceRepo = workspaceRepo,
             teamId = teamId,
+            teamName = activeTeam.name,
             currentUid = currentUid,
             actorName = actorName,
             isManager = isManager,
@@ -158,7 +176,8 @@ fun RobotLabScreen(
                 editingProject = selectedProject
                 showProjectForm = true
             },
-            onOpenTasks = { onOpenTasksForProject(selectedProject.id) }
+            onOpenTasks = { onOpenTasksForProject(selectedProject.id) },
+            onTaskStatusChanged = onTaskStatusChanged
         )
     } else {
         val filteredProjects = remember(projects, statusFilter) {
@@ -256,23 +275,31 @@ fun RobotLabScreen(
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Surface(
-                                            shape = RoundedCornerShape(8.dp),
-                                            color = ext.accentBlueContainer
+                                        Row(
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            verticalAlignment = Alignment.CenterVertically
                                         ) {
-                                            Text(
-                                                text = RobotProjectStatus.displayName(proj.status),
-                                                color = ext.accentBlue,
-                                                fontSize = 11.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                            )
+                                            Surface(
+                                                shape = RoundedCornerShape(8.dp),
+                                                color = ext.accentBlueContainer
+                                            ) {
+                                                Text(
+                                                    text = RobotProjectStatus.displayName(proj.status),
+                                                    color = ext.accentBlue,
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                                )
+                                            }
+                                            ProjectPriorityChip(priorityRaw = proj.priority)
                                         }
                                         Text(
                                             text = "${proj.season} • ${proj.category}",
                                             fontSize = 11.sp,
                                             color = ext.textMuted,
-                                            fontWeight = FontWeight.SemiBold
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
                                         )
                                     }
 
@@ -330,8 +357,12 @@ fun RobotLabScreen(
                                         if (proj.leadUserName.isNotBlank()) {
                                             Text("Sorumlu: ${proj.leadUserName}", fontSize = 11.sp, color = ext.textMuted)
                                         }
-                                        Text("Kilometre Taşı: ${proj.milestones.count { it.isDone }}/${proj.milestones.size}", fontSize = 11.sp, color = ext.textMuted)
-                                        Text("Bağlı Görev: ${linkedTasks.size}", fontSize = 11.sp, color = ext.textMuted)
+                                        Text("Üye: ${proj.effectiveMemberIds().size}", fontSize = 11.sp, color = ext.textMuted)
+                                        val (doneCount, totalCount) = proj.computeTaskCounts(linkedTasks)
+                                        Text("Görev: $doneCount/$totalCount", fontSize = 11.sp, color = ext.textMuted)
+                                        if (proj.targetDateMs > 0L) {
+                                            Text("Hedef: ${formatProjectDateMs(proj.targetDateMs)}", fontSize = 11.sp, color = ext.textMuted)
+                                        }
                                     }
                                 }
                             }
@@ -340,25 +371,27 @@ fun RobotLabScreen(
                 }
             }
 
-            FloatingActionButton(
-                onClick = {
-                    editingProject = null
-                    showProjectForm = true
-                },
-                containerColor = ext.accentBlueSolid,
-                contentColor = Color.White,
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(18.dp)
-                    .testTag("add_robot_project_fab")
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+            if (isManager) {
+                FloatingActionButton(
+                    onClick = {
+                        editingProject = null
+                        showProjectForm = true
+                    },
+                    containerColor = ext.accentBlueSolid,
+                    contentColor = Color.White,
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(18.dp)
+                        .testTag("add_robot_project_fab")
                 ) {
-                    Icon(Icons.Default.Add, contentDescription = "Yeni Robot Projesi")
-                    Text("Yeni Proje", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(Icons.Default.Add, contentDescription = "Yeni Proje")
+                        Text("Yeni Proje", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    }
                 }
             }
         }
@@ -404,14 +437,17 @@ fun RobotLabScreen(
 private fun RobotProjectDetailView(
     project: RobotProject,
     linkedTasks: List<TeamTask>,
+    members: List<TeamMembership>,
     workspaceRepo: WorkspaceRepository,
     teamId: String,
+    teamName: String,
     currentUid: String,
     actorName: String,
     isManager: Boolean,
     onBack: () -> Unit,
     onEditProject: () -> Unit,
-    onOpenTasks: () -> Unit
+    onOpenTasks: () -> Unit,
+    onTaskStatusChanged: (TeamTask, String) -> Unit
 ) {
     val context = LocalContext.current
     val uriHandler = LocalUriHandler.current
@@ -419,6 +455,7 @@ private fun RobotProjectDetailView(
     val ext = MaterialTheme.blackseaColors
 
     var activeTab by remember { mutableIntStateOf(0) }
+    var showQuickTaskDialog by remember { mutableStateOf(false) }
     val testLogs by remember(teamId, project.id) {
         workspaceRepo.observeProjectTestLogs(teamId, project.id)
     }.collectAsState(initial = emptyList())
@@ -474,7 +511,8 @@ private fun RobotProjectDetailView(
         if (uri != null) handlePickedLabUri(uri)
     }
 
-    val canModify = isManager || (currentUid.isNotBlank() && project.createdById == currentUid)
+    val canModify = workspaceRepo.canManageProject(project, currentUid, isManager)
+    val canDelete = isManager
     val progress = project.computeProgressPercent(linkedTasks)
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -498,13 +536,17 @@ private fun RobotProjectDetailView(
                             Text("${project.season} • ${RobotProjectStatus.displayName(project.status)} • %$progress", fontSize = 11.sp, color = ext.accentBlue, fontWeight = FontWeight.SemiBold)
                         }
                     }
-                    if (canModify) {
+                    if (canModify || canDelete) {
                         Row {
-                            IconButton(onClick = onEditProject) {
-                                Icon(Icons.Default.Edit, contentDescription = "Projeyi Düzenle", tint = ext.accentBlue)
+                            if (canModify) {
+                                IconButton(onClick = onEditProject) {
+                                    Icon(Icons.Default.Edit, contentDescription = "Projeyi Düzenle", tint = ext.accentBlue)
+                                }
                             }
-                            IconButton(onClick = { confirmDeleteProject = true }) {
-                                Icon(Icons.Default.Delete, contentDescription = "Projeyi Sil", tint = ext.dangerText)
+                            if (canDelete) {
+                                IconButton(onClick = { confirmDeleteProject = true }) {
+                                    Icon(Icons.Default.Delete, contentDescription = "Projeyi Sil", tint = ext.dangerText)
+                                }
                             }
                         }
                     }
@@ -517,24 +559,30 @@ private fun RobotProjectDetailView(
                     Tab(
                         selected = activeTab == 0,
                         onClick = { activeTab = 0 },
-                        text = { Text("Mekanik", fontSize = 11.sp, maxLines = 1) },
-                        icon = { Icon(Icons.Default.Build, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                        text = { Text("Genel & Görevler", fontSize = 11.sp, maxLines = 1) },
+                        icon = { Icon(Icons.Default.Dashboard, contentDescription = null, modifier = Modifier.size(16.dp)) }
                     )
                     Tab(
                         selected = activeTab == 1,
                         onClick = { activeTab = 1 },
-                        text = { Text("Elektronik", fontSize = 11.sp, maxLines = 1) },
-                        icon = { Icon(Icons.Default.Memory, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                        text = { Text("Mekanik", fontSize = 11.sp, maxLines = 1) },
+                        icon = { Icon(Icons.Default.Build, contentDescription = null, modifier = Modifier.size(16.dp)) }
                     )
                     Tab(
                         selected = activeTab == 2,
                         onClick = { activeTab = 2 },
-                        text = { Text("Yazılım", fontSize = 11.sp, maxLines = 1) },
-                        icon = { Icon(Icons.Default.Code, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                        text = { Text("Elektronik", fontSize = 11.sp, maxLines = 1) },
+                        icon = { Icon(Icons.Default.Memory, contentDescription = null, modifier = Modifier.size(16.dp)) }
                     )
                     Tab(
                         selected = activeTab == 3,
                         onClick = { activeTab = 3 },
+                        text = { Text("Yazılım", fontSize = 11.sp, maxLines = 1) },
+                        icon = { Icon(Icons.Default.Code, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                    )
+                    Tab(
+                        selected = activeTab == 4,
+                        onClick = { activeTab = 4 },
                         text = { Text("Test & Akış", fontSize = 11.sp, maxLines = 1) },
                         icon = { Icon(Icons.Default.Science, contentDescription = null, modifier = Modifier.size(16.dp)) }
                     )
@@ -549,6 +597,58 @@ private fun RobotProjectDetailView(
         ) {
             when (activeTab) {
                 0 -> {
+                    item {
+                        ProjectOverviewHeaderCard(
+                            project = project,
+                            linkedTasks = linkedTasks
+                        )
+                    }
+                    item {
+                        ProjectTasksSectionCard(
+                            linkedTasks = linkedTasks,
+                            currentUid = currentUid,
+                            canManageProject = canModify,
+                            onAddTaskClick = { showQuickTaskDialog = true },
+                            onOpenAllTasks = onOpenTasks,
+                            onUpdateTaskStatus = { task, newStatus ->
+                                scope.launch {
+                                    val res = workspaceRepo.updateTaskStatusWithNotify(
+                                        teamId = teamId,
+                                        task = task,
+                                        newStatus = newStatus,
+                                        actorName = actorName,
+                                        teamName = teamName
+                                    )
+                                    if (res.isSuccess) {
+                                        onTaskStatusChanged(task, newStatus)
+                                        Toast.makeText(context, "Görev durumu: ${TeamTaskStatus.displayName(newStatus)}", Toast.LENGTH_SHORT).show()
+                                    } else {
+                                        Toast.makeText(context, sanitizeUserErrorMessage(res.exceptionOrNull()), Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                            }
+                        )
+                    }
+                    item {
+                        ProjectFilesAndActivitySummaryCard(
+                            attachments = project.attachments,
+                            activities = activityLogs,
+                            onOpenAttachment = { att ->
+                                previewFile = SharedProjectFile(
+                                    id = att.id,
+                                    teamId = teamId,
+                                    fileName = att.name,
+                                    downloadUrl = att.url,
+                                    fileType = att.fileType,
+                                    fileSize = att.fileSize,
+                                    storagePath = att.storagePath,
+                                    uploadedByName = att.uploadedByName
+                                )
+                            }
+                        )
+                    }
+                }
+                1 -> {
                     item {
                         LabSectionCard(title = "Mekanik Tasarım Notları") {
                             Text(
@@ -645,7 +745,7 @@ private fun RobotProjectDetailView(
                     }
                 }
 
-                1 -> {
+                2 -> {
                     item {
                         LabSectionCard(title = "Elektronik Bileşen Listesi (${project.electronicComponents.size})") {
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -728,7 +828,7 @@ private fun RobotProjectDetailView(
                     }
                 }
 
-                2 -> {
+                3 -> {
                     item {
                         LabSectionCard(title = "Yazılım Deposu & Sürüm") {
                             Text("Sürüm: ${project.softwareVersion}", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = ext.emeraldText)
@@ -1168,6 +1268,40 @@ private fun RobotProjectDetailView(
         )
     }
 
+    if (showQuickTaskDialog) {
+        QuickProjectTaskDialog(
+            projectName = project.name,
+            members = members,
+            onDismiss = { showQuickTaskDialog = false },
+            onCreate = { title, desc, priority, dueText, assigneeIds, assigneeNames ->
+                showQuickTaskDialog = false
+                scope.launch {
+                    val res = workspaceRepo.baseRepo.addTeamTask(
+                        teamId = teamId,
+                        title = title,
+                        description = desc,
+                        subTeam = TeamType.GENERAL.displayName,
+                        assignedToId = assigneeIds.firstOrNull().orEmpty(),
+                        assignedToName = assigneeNames.joinToString(", "),
+                        createdByName = actorName,
+                        priority = priority,
+                        dueDateText = dueText,
+                        teamName = teamName,
+                        assigneeIds = assigneeIds,
+                        assigneeNames = assigneeNames,
+                        projectId = project.id,
+                        projectName = project.name
+                    )
+                    if (res.isSuccess) {
+                        Toast.makeText(context, "Görev projeye eklendi.", Toast.LENGTH_SHORT).show()
+                    } else {
+                        Toast.makeText(context, sanitizeUserErrorMessage(res.exceptionOrNull()), Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+        )
+    }
+
     if (previewFile != null) {
         InAppFileViewerDialog(
             file = previewFile!!,
@@ -1277,7 +1411,7 @@ private fun LabSectionCard(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 private fun RobotProjectFormDialog(
     existing: RobotProject?,
@@ -1298,9 +1432,15 @@ private fun RobotProjectFormDialog(
     var isUploadingCover by remember { mutableStateOf(false) }
     var season by remember { mutableStateOf(existing?.season?.ifBlank { "2026" } ?: "2026") }
     var category by remember { mutableStateOf(existing?.category?.ifBlank { "FRC / TEKNOFEST" } ?: "FRC / TEKNOFEST") }
+    var priority by remember { mutableStateOf(TeamTaskPriority.normalize(existing?.priority)) }
     var status by remember { mutableStateOf(RobotProjectStatus.normalize(existing?.status)) }
     var leadName by remember { mutableStateOf(existing?.leadUserName?.ifBlank { defaultLeadName } ?: defaultLeadName) }
     var leadId by remember { mutableStateOf(existing?.leadUserId.orEmpty()) }
+    var selectedMemberIds by remember { mutableStateOf(existing?.effectiveMemberIds()?.toSet() ?: emptySet()) }
+    var startDateMs by remember { mutableLongStateOf(existing?.startDateMs ?: 0L) }
+    var targetDateMs by remember { mutableLongStateOf(existing?.targetDateMs ?: 0L) }
+    var showStartPicker by remember { mutableStateOf(false) }
+    var showTargetPicker by remember { mutableStateOf(false) }
     var mechanicalNotes by remember { mutableStateOf(existing?.mechanicalNotes.orEmpty()) }
     var electronicWiringNotes by remember { mutableStateOf(existing?.electronicWiringNotes.orEmpty()) }
     var electronicSensorSpecs by remember { mutableStateOf(existing?.electronicSensorSpecs.orEmpty()) }
@@ -1426,13 +1566,53 @@ private fun RobotProjectFormDialog(
                         FilterChip(
                             selected = status == st,
                             onClick = { status = st },
-                            label = { Text(RobotProjectStatus.displayName(st), fontSize = 11.sp) }
+                            label = { Text(RobotProjectStatus.displayName(st), fontSize = 11.sp) },
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        )
+                    }
+                }
+
+                Text("Öncelik Seviyesi", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = ext.textSecondary)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TeamTaskPriority.ALL.forEach { prio ->
+                        FilterChip(
+                            selected = priority == prio,
+                            onClick = { priority = prio },
+                            label = { Text(prio, fontSize = 11.sp) },
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        )
+                    }
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    OutlinedButton(
+                        onClick = { showStartPicker = true },
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Text(
+                            text = if (startDateMs > 0L) "Baş: ${formatProjectDateMs(startDateMs)}" else "Başlangıç Tarihi",
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = { showTargetPicker = true },
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Text(
+                            text = if (targetDateMs > 0L) "Bitiş: ${formatProjectDateMs(targetDateMs)}" else "Hedef Bitiş",
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
 
                 if (members.isNotEmpty()) {
-                    Text("Proje Lideri", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = ext.textSecondary)
+                    Text("Proje Sorumlusu", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = ext.textSecondary)
                     Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         members.forEach { m ->
                             val mName = m.userName.ifBlank { m.userEmail.substringBefore("@") }
@@ -1441,8 +1621,30 @@ private fun RobotProjectFormDialog(
                                 onClick = {
                                     leadId = m.userId
                                     leadName = mName
+                                    selectedMemberIds = selectedMemberIds + m.userId
                                 },
-                                label = { Text(mName, fontSize = 11.sp) }
+                                label = { Text(mName, fontSize = 11.sp) },
+                                modifier = Modifier.heightIn(min = 48.dp)
+                            )
+                        }
+                    }
+
+                    Text("Projeye Katılan Üyeler (${selectedMemberIds.size})", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = ext.textSecondary)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        members.forEach { m ->
+                            val mName = m.userName.ifBlank { m.userEmail.substringBefore("@") }
+                            val isSelected = m.userId in selectedMemberIds || m.userId == leadId
+                            FilterChip(
+                                selected = isSelected,
+                                onClick = {
+                                    selectedMemberIds = if (isSelected && m.userId != leadId) {
+                                        selectedMemberIds - m.userId
+                                    } else {
+                                        selectedMemberIds + m.userId
+                                    }
+                                },
+                                label = { Text(mName, fontSize = 11.sp) },
+                                modifier = Modifier.heightIn(min = 48.dp)
                             )
                         }
                     }
@@ -1459,13 +1661,14 @@ private fun RobotProjectFormDialog(
                 OutlinedTextField(value = softwareCodeSnippet, onValueChange = { softwareCodeSnippet = it }, label = { Text("Örnek Kod Parçası (İsteğe Bağlı)") }, minLines = 2, maxLines = 4, modifier = Modifier.fillMaxWidth())
 
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    TextButton(onClick = onDismiss, enabled = !isSaving && !isUploadingCover) { Text("İptal") }
+                    TextButton(onClick = onDismiss, enabled = !isSaving && !isUploadingCover, modifier = Modifier.heightIn(min = 48.dp)) { Text("İptal") }
                     Spacer(modifier = Modifier.width(8.dp))
                     Button(
                         onClick = {
                             if (name.trim().length < 2) return@Button
                             isSaving = true
                             val base = existing ?: RobotProject()
+                            val chosenMembers = members.filter { it.userId in selectedMemberIds || it.userId == leadId }
                             onSave(
                                 base.copy(
                                     name = name.trim(),
@@ -1474,9 +1677,14 @@ private fun RobotProjectFormDialog(
                                     coverImageStoragePath = coverImageStoragePath.trim(),
                                     season = season.trim(),
                                     category = category.trim(),
+                                    priority = priority,
                                     status = status,
                                     leadUserId = leadId,
                                     leadUserName = leadName.trim(),
+                                    memberIds = (chosenMembers.map { it.userId } + leadId).filter { it.isNotBlank() }.distinct(),
+                                    memberNames = (chosenMembers.map { it.userName.ifBlank { it.userEmail.substringBefore("@") } } + leadName.trim()).filter { it.isNotBlank() }.distinct(),
+                                    startDateMs = startDateMs,
+                                    targetDateMs = targetDateMs,
                                     mechanicalNotes = mechanicalNotes.trim(),
                                     electronicWiringNotes = electronicWiringNotes.trim(),
                                     electronicSensorSpecs = electronicSensorSpecs.trim(),
@@ -1488,7 +1696,8 @@ private fun RobotProjectFormDialog(
                             )
                         },
                         enabled = !isSaving && !isUploadingCover && name.trim().length >= 2,
-                        colors = ButtonDefaults.buttonColors(containerColor = ext.accentBlueSolid, contentColor = Color.White)
+                        colors = ButtonDefaults.buttonColors(containerColor = ext.accentBlueSolid, contentColor = Color.White),
+                        modifier = Modifier.heightIn(min = 48.dp)
                     ) {
                         if (isSaving) CircularProgressIndicator(modifier = Modifier.size(16.dp), color = Color.White, strokeWidth = 2.dp)
                         else Text("Kaydet", fontWeight = FontWeight.Bold)
@@ -1496,6 +1705,34 @@ private fun RobotProjectFormDialog(
                 }
             }
         }
+    }
+
+    if (showStartPicker) {
+        val pickerState = rememberDatePickerState(initialSelectedDateMillis = startDateMs.takeIf { it > 0L })
+        DatePickerDialog(
+            onDismissRequest = { showStartPicker = false },
+            confirmButton = {
+                TextButton(onClick = {
+                    startDateMs = pickerState.selectedDateMillis ?: 0L
+                    showStartPicker = false
+                }) { Text("Seç") }
+            },
+            dismissButton = { TextButton(onClick = { showStartPicker = false }) { Text("İptal") } }
+        ) { DatePicker(state = pickerState) }
+    }
+
+    if (showTargetPicker) {
+        val pickerState = rememberDatePickerState(initialSelectedDateMillis = targetDateMs.takeIf { it > 0L })
+        DatePickerDialog(
+            onDismissRequest = { showTargetPicker = false },
+            confirmButton = {
+                TextButton(onClick = {
+                    targetDateMs = pickerState.selectedDateMillis ?: 0L
+                    showTargetPicker = false
+                }) { Text("Seç") }
+            },
+            dismissButton = { TextButton(onClick = { showTargetPicker = false }) { Text("İptal") } }
+        ) { DatePicker(state = pickerState) }
     }
 }
 

@@ -570,10 +570,10 @@ service cloud.firestore {
         }
       }
 
-      // --- ROBOT LABORATUVARI (TEAM ISOLATED) ---
+      // --- ROBOT LABORATUVARI / PROJE YÖNETİM MERKEZİ (TEAM ISOLATED) ---
       match /projects/{projectId} {
         allow read: if isActiveTeamMember(teamId);
-        allow create: if isActiveTeamMember(teamId) &&
+        allow create: if isTeamManager(teamId) &&
           teamIsApproved(teamId) &&
           isValidId(projectId) &&
           request.resource.data.teamId == teamId &&
@@ -581,7 +581,8 @@ service cloud.firestore {
           request.resource.data.name is string &&
           request.resource.data.name.size() >= 2 &&
           request.resource.data.name.size() <= 120 &&
-          request.resource.data.status in ['planning', 'in_progress', 'testing', 'completed', 'archived'];
+          request.resource.data.status in ['planning', 'in_progress', 'in_review', 'testing', 'completed', 'cancelled', 'archived'] &&
+          (!('priority' in request.resource.data) || request.resource.data.priority in ['Düşük', 'Normal', 'Yüksek', 'Acil']);
         allow update: if isActiveTeamMember(teamId) &&
           teamIsApproved(teamId) &&
           isValidId(projectId) &&
@@ -590,8 +591,12 @@ service cloud.firestore {
           request.resource.data.name is string &&
           request.resource.data.name.size() >= 2 &&
           request.resource.data.name.size() <= 120 &&
-          request.resource.data.status in ['planning', 'in_progress', 'testing', 'completed', 'archived'];
-        allow delete: if isTeamManager(teamId) || (isActiveTeamMember(teamId) && teamIsApproved(teamId) && resource.data.createdById == request.auth.uid);
+          request.resource.data.status in ['planning', 'in_progress', 'in_review', 'testing', 'completed', 'cancelled', 'archived'] &&
+          (!('priority' in request.resource.data) || request.resource.data.priority in ['Düşük', 'Normal', 'Yüksek', 'Acil']) &&
+          (isTeamManager(teamId) ||
+           resource.data.get('leadUserId', '') == request.auth.uid ||
+           resource.data.createdById == request.auth.uid);
+        allow delete: if isTeamManager(teamId) && teamIsApproved(teamId);
 
         match /test_logs/{logId} {
           allow read: if isActiveTeamMember(teamId);
@@ -1195,6 +1200,126 @@ service cloud.firestore {
         isTeamManager(resource.data.teamId) ||
         isPlatformAdmin()
       );
+    }
+
+    // --- DİJİTAL ÜYE KARTI VE KİŞİSEL PROFİL (NO EMAIL / NO ROLE / NO XP WRITES) ---
+    match /userProfiles/{userId} {
+      allow read: if isAuthenticated();
+      allow create: if isOwner(userId) &&
+        isValidId(userId) &&
+        request.resource.data.userId == request.auth.uid &&
+        request.resource.data.keys().hasOnly([
+          'userId', 'displayName', 'username', 'photoUrl', 'bio',
+          'expertiseTags', 'showBio', 'showExpertise', 'showProjects',
+          'showBadges', 'showStats', 'showActivities',
+          'completedTrainingsCount', 'completedTrainingIds',
+          'joinedAt', 'updatedAt'
+        ]) &&
+        !request.resource.data.keys().hasAny([
+          'email', 'role', 'roles', 'isSuperAdmin', 'isPlatformAdmin',
+          'totalXp', 'level', 'teamXp'
+        ]) &&
+        isOptStr(request.resource.data, 'displayName', 120) &&
+        isOptStr(request.resource.data, 'username', 60) &&
+        isOptStr(request.resource.data, 'photoUrl', 1500) &&
+        isOptStr(request.resource.data, 'bio', 600) &&
+        (!('expertiseTags' in request.resource.data) ||
+          (request.resource.data.expertiseTags is list && request.resource.data.expertiseTags.size() <= 15)) &&
+        isOptBool(request.resource.data, 'showBio') &&
+        isOptBool(request.resource.data, 'showExpertise') &&
+        isOptBool(request.resource.data, 'showProjects') &&
+        isOptBool(request.resource.data, 'showBadges') &&
+        isOptBool(request.resource.data, 'showStats') &&
+        isOptBool(request.resource.data, 'showActivities') &&
+        isOptIntMin(request.resource.data, 'completedTrainingsCount', 0) &&
+        isOptTs(request.resource.data, 'joinedAt') &&
+        isOptTs(request.resource.data, 'updatedAt');
+      allow update: if isOwner(userId) &&
+        isValidId(userId) &&
+        request.resource.data.userId == resource.data.userId &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'displayName', 'username', 'photoUrl', 'bio',
+          'expertiseTags', 'showBio', 'showExpertise', 'showProjects',
+          'showBadges', 'showStats', 'showActivities',
+          'completedTrainingsCount', 'completedTrainingIds',
+          'updatedAt'
+        ]) &&
+        !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+          'email', 'role', 'roles', 'isSuperAdmin', 'isPlatformAdmin',
+          'totalXp', 'level', 'teamXp', 'joinedAt'
+        ]) &&
+        isOptStr(request.resource.data, 'displayName', 120) &&
+        isOptStr(request.resource.data, 'username', 60) &&
+        isOptStr(request.resource.data, 'photoUrl', 1500) &&
+        isOptStr(request.resource.data, 'bio', 600) &&
+        (!('expertiseTags' in request.resource.data) ||
+          (request.resource.data.expertiseTags is list && request.resource.data.expertiseTags.size() <= 15)) &&
+        isOptBool(request.resource.data, 'showBio') &&
+        isOptBool(request.resource.data, 'showExpertise') &&
+        isOptBool(request.resource.data, 'showProjects') &&
+        isOptBool(request.resource.data, 'showBadges') &&
+        isOptBool(request.resource.data, 'showStats') &&
+        isOptBool(request.resource.data, 'showActivities') &&
+        isOptIntMin(request.resource.data, 'completedTrainingsCount', 0) &&
+        isOptTs(request.resource.data, 'updatedAt');
+      allow delete: if isOwner(userId) || isPlatformAdmin();
+    }
+
+    // --- XP İŞLEM DEFTERİ (IMMUTABLE, DETERMINISTIC ID, NO SELF-XP FORGERY) ---
+    match /xpTransactions/{txId} {
+      allow read: if isAuthenticated() && (
+        resource.data.userId == request.auth.uid ||
+        isActiveTeamMember(resource.data.teamId) ||
+        isPlatformAdmin()
+      );
+      allow create: if isAuthenticated() &&
+        isValidId(txId) &&
+        !exists(/databases/$(database)/documents/xpTransactions/$(txId)) &&
+        request.resource.data.keys().hasAll([
+          'userId', 'teamId', 'amount', 'sourceType', 'sourceId', 'reason', 'actorId', 'createdAt'
+        ]) &&
+        isValidId(request.resource.data.userId) &&
+        isValidId(request.resource.data.teamId) &&
+        request.resource.data.actorId == request.auth.uid &&
+        request.resource.data.amount is int &&
+        request.resource.data.amount >= -250 &&
+        request.resource.data.amount <= 250 &&
+        request.resource.data.amount != 0 &&
+        request.resource.data.sourceType in [
+          'task_completed', 'project_contribution', 'training_completed',
+          'kb_approved', 'competition_participation', 'event_participation',
+          'reversal', 'admin_adjustment'
+        ] &&
+        isStrLen(request.resource.data.sourceId, 1, 128) &&
+        isStrLen(request.resource.data.reason, 2, 240) &&
+        isOptTs(request.resource.data, 'createdAt') &&
+        (isPlatformAdmin() ||
+         (isTeamManager(request.resource.data.teamId) &&
+          teamIsApproved(request.resource.data.teamId) &&
+          request.resource.data.sourceType != 'admin_adjustment'));
+      allow update: if false;
+      allow delete: if false;
+    }
+
+    // --- BAŞARI VE ROZET KATALOĞU ---
+    match /achievements/{achievementId} {
+      allow read: if isAuthenticated();
+      allow write: if isPlatformAdmin();
+    }
+
+    // --- KULLANICI ROZETLERİ (IMMUTABLE, DETERMINISTIC userId_achievementId) ---
+    match /userAchievements/{uaId} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated() &&
+        isValidId(uaId) &&
+        !exists(/databases/$(database)/documents/userAchievements/$(uaId)) &&
+        isValidId(request.resource.data.userId) &&
+        isValidId(request.resource.data.achievementId) &&
+        isValidId(request.resource.data.teamId) &&
+        uaId == (request.resource.data.userId + '_' + request.resource.data.achievementId) &&
+        isOptTs(request.resource.data, 'earnedAt') &&
+        (isPlatformAdmin() || isTeamManager(request.resource.data.teamId));
+      allow update, delete: if false;
     }
   }
 }

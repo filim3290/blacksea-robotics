@@ -443,6 +443,12 @@ class WorkspaceRepository(val baseRepo: BlackseaRepository) {
             }
     }
 
+    fun canManageProject(project: RobotProject, userId: String, isTeamManager: Boolean): Boolean {
+        if (isTeamManager) return true
+        if (userId.isBlank()) return false
+        return project.leadUserId == userId || project.createdById == userId
+    }
+
     suspend fun saveRobotProject(
         teamId: String,
         project: RobotProject,
@@ -462,6 +468,17 @@ class WorkspaceRepository(val baseRepo: BlackseaRepository) {
         val isCreate = project.id.isBlank()
         val docRef = if (isCreate) projectsCol(cleanTeamId).document() else projectsCol(cleanTeamId).document(project.id)
         val normalizedStatus = RobotProjectStatus.normalize(project.status)
+        val normalizedPriority = TeamTaskPriority.normalize(project.priority)
+        val cleanLeadId = project.leadUserId.trim().take(128)
+        val cleanLeadName = project.leadUserName.trim().take(120)
+        val mergedMemberIds = (project.memberIds + cleanLeadId)
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .distinct()
+        val mergedMemberNames = (project.memberNames + cleanLeadName)
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .distinct()
         val payload = buildMap<String, Any> {
             put("teamId", cleanTeamId)
             put("name", cleanName)
@@ -470,10 +487,11 @@ class WorkspaceRepository(val baseRepo: BlackseaRepository) {
             put("coverImageStoragePath", project.coverImageStoragePath.trim().take(500))
             put("season", project.season.trim().ifBlank { "2026" }.take(40))
             put("category", project.category.trim().ifBlank { "FRC / TEKNOFEST" }.take(60))
-            put("leadUserId", project.leadUserId.trim().take(128))
-            put("leadUserName", project.leadUserName.trim().take(120))
-            put("memberIds", project.memberIds.map { it.trim() }.filter { it.isNotBlank() }.distinct())
-            put("memberNames", project.memberNames.map { it.trim() }.filter { it.isNotBlank() }.distinct())
+            put("priority", normalizedPriority)
+            put("leadUserId", cleanLeadId)
+            put("leadUserName", cleanLeadName)
+            put("memberIds", mergedMemberIds)
+            put("memberNames", mergedMemberNames)
             put("startDateMs", project.startDateMs.coerceAtLeast(0L))
             put("targetDateMs", project.targetDateMs.coerceAtLeast(0L))
             put("status", normalizedStatus)
